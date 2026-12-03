@@ -1,0 +1,512 @@
+/* Connecta on the phone.
+ *
+ * Held upright the page is a small laptop: the screen on top, keys and a
+ * trackpad under the thumbs. On its side the screen takes everything and the
+ * tools float over it.
+ *
+ * The session is dark whatever the phone's theme, so the only bright thing is
+ * the laptop's screen. */
+
+:root {
+  --base: #0b1226;     /* behind everything */
+  --deck: #101a36;     /* the trackpad and sheets */
+  --key: #18244a;      /* a key cap */
+  --key-down: #26386e;
+  --line: #26355f;
+  --ink: #e6ecfa;
+  --muted: #8f9cc0;
+  --blue: #7ca0ff;
+  --live: #3fcf95;
+  --warn: #f0b24a;
+  --bad: #ff8f8f;
+  --edge-l: max(8px, env(safe-area-inset-left));
+  --edge-r: max(8px, env(safe-area-inset-right));
+  --edge-b: env(safe-area-inset-bottom);
+}
+
+* { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
+[hidden] { display: none !important; }
+html { height: 100%; overflow: hidden; overscroll-behavior: none; background: var(--base); }
+
+/* --vh follows the visible area, so the keys stay above the phone keyboard. */
+body {
+  position: fixed;
+  inset: 0 0 auto 0;
+  height: var(--vh, 100dvh);
+  background: var(--base);
+  color: var(--ink);
+  font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+  -webkit-text-size-adjust: 100%;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+button { font: inherit; color: inherit; touch-action: manipulation; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+svg .fill { fill: currentColor; stroke: none; }
+
+/* ------------------------------------------------------------- pairing */
+
+.pair {
+  height: 100%;
+  overflow-y: auto;
+  padding: calc(48px + env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) 32px max(24px, env(safe-area-inset-left));
+  max-width: 30rem;
+  margin: 0 auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.pair img { border-radius: 14px; display: block; }
+.pair h1 { margin-top: 20px; font-size: 26px; line-height: 1.2; font-weight: 650; letter-spacing: -0.01em; text-wrap: balance; }
+.pair ol { margin: 20px 0 0; padding-left: 1.3em; color: var(--ink); font-size: 16px; line-height: 1.5; }
+.pair li + li { margin-top: 6px; }
+.pair form { margin-top: 32px; padding-top: 22px; border-top: 1px solid var(--line); }
+.pair label { display: block; color: var(--muted); font-size: 14px; line-height: 1.45; }
+.pair-row { display: flex; gap: 8px; margin-top: 12px; }
+.pair input {
+  flex: 1;
+  min-width: 0;
+  height: 48px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--deck);
+  color: var(--ink);
+  font: 17px ui-monospace, "Cascadia Mono", Consolas, monospace;
+  letter-spacing: 0.04em;
+}
+.pair input::placeholder { color: var(--muted); letter-spacing: 0; font-family: system-ui, sans-serif; }
+.pair button {
+  height: 48px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--blue);
+  color: #08122e;
+  font-weight: 650;
+}
+.pair-error { margin-top: 12px; color: var(--warn); font-size: 14px; line-height: 1.45; }
+.pair-scan { margin-top: 24px; }
+.pair-scan > button { width: 100%; }
+.finder { position: relative; margin-top: 12px; border-radius: 14px; overflow: hidden; background: #000; aspect-ratio: 1; }
+.finder video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.finder button { position: absolute; right: 10px; bottom: 10px; height: 40px; background: rgba(11, 18, 38, 0.85); color: var(--ink); border: 1px solid var(--line); }
+
+/* --------------------------------------------------------------- stage */
+
+.stage { height: 100%; display: flex; flex-direction: column; }
+
+.status {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: calc(28px + env(safe-area-inset-top));
+  padding: env(safe-area-inset-top) var(--edge-r) 0 var(--edge-l);
+  font-size: 12.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.status .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
+.status[data-state="connected"] .dot { background: var(--live); }
+.status .host { flex: none; color: var(--ink); font-weight: 600; }
+.status .target { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.status .ms { flex: none; font-variant-numeric: tabular-nums; }
+/* Smaller than a thumb, so it answers to touches a little outside it too. */
+.status .handoff { flex: none; position: relative; display: grid; place-items: center; width: 38px; height: 24px; margin-right: -6px; border: 0; border-radius: 7px; background: none; color: var(--ink); }
+.status .handoff::before { content: ""; position: absolute; inset: -4px -2px -10px -6px; }
+.status .handoff.down { background: var(--key-down); }
+.status .handoff svg { width: 17px; height: 17px; }
+.share-dot { position: absolute; top: 2px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--blue); box-shadow: 0 0 0 2px var(--base); }
+.tool { position: relative; }
+.tool .share-dot { top: 6px; right: 7px; }
+
+.viewport {
+  flex: 1 1 0;
+  min-height: 72px;
+  position: relative;
+  overflow: hidden;
+  background: #000;
+  touch-action: none;
+}
+#screen {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1920px;
+  height: 1080px;
+  max-width: none;
+  transform-origin: 0 0;
+  will-change: transform;
+  pointer-events: none;
+  background: #000;
+}
+#cursor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: none;
+  will-change: transform;
+  pointer-events: none;
+  filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.55));
+}
+
+/* What stands in for the picture while there is none. */
+.veil {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px;
+  background: rgba(7, 12, 28, 0.86);
+  text-align: center;
+}
+.veil p { max-width: 30ch; font-size: 15px; line-height: 1.45; text-wrap: balance; }
+/* The number the laptop's window shows too, when it asks about this device. */
+.veil .number { font-size: 40px; font-weight: 700; line-height: 1; letter-spacing: 0.22em; margin-right: -0.22em; font-variant-numeric: tabular-nums; }
+.veil button {
+  height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--key);
+  font-weight: 600;
+}
+.spinner {
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--line);
+  border-top-color: var(--blue);
+  border-radius: 50%;
+  animation: turn 0.9s linear infinite;
+}
+.veil.still .spinner { display: none; }
+@keyframes turn { to { transform: rotate(1turn); } }
+
+/* What sits at the bottom of the picture, where the notes above never reach. */
+.lower { position: absolute; left: 8px; right: 8px; bottom: 8px; display: grid; gap: 6px; pointer-events: none; }
+.lower > * { pointer-events: auto; }
+
+.barred {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(16, 26, 54, 0.96);
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+.barred p { flex: 1; margin: 0; }
+.barred button {
+  flex: none;
+  height: 38px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--key);
+  font-weight: 600;
+}
+
+.note {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: 8px;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(16, 26, 54, 0.94);
+  font-size: 13.5px;
+  line-height: 1.4;
+  pointer-events: none;
+}
+
+/* Something on its way between phone and laptop, or on offer. */
+.pass {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 46px;
+  padding: 6px 6px 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(16, 26, 54, 0.96);
+  font-size: 13.5px;
+  line-height: 1.35;
+  overflow: hidden;
+}
+.pass p { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pass button { flex: none; height: 32px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--key); color: var(--blue); font-weight: 600; }
+.pass button.x { width: 32px; padding: 0; display: grid; place-items: center; background: none; color: var(--muted); }
+.pass button.x svg { width: 16px; height: 16px; }
+/* How far along: a line on the lower edge that fills from the left. */
+.sofar { position: absolute; left: 0; bottom: 0; width: 100%; height: 2px; background: var(--blue); transform-origin: left; transform: scaleX(0); transition: transform 0.18s linear; }
+[dir="rtl"] > .sofar { transform-origin: right; }
+
+.selfie {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  width: 84px;
+  max-height: 112px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #000;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+.wire { flex: none; position: relative; height: 2px; background: var(--line); }
+.wire i { position: absolute; inset: 0; background: var(--blue); opacity: 0; }
+
+/* ---------------------------------------------------------------- keys */
+
+.keys { flex: none; display: grid; gap: 5px; padding: 6px var(--edge-r) 6px var(--edge-l); }
+.keyrow { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 5px; }
+
+.key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  height: 40px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--key);
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 560;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.key.down { background: var(--key-down); }
+.key.accent { color: var(--blue); }
+.key.plain { background: none; color: var(--muted); }
+.key.danger { color: var(--bad); }
+.key svg { width: 20px; height: 20px; }
+
+/* A modifier that is on: outlined for the next key, filled while it stays. */
+.key.mod[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px var(--blue); color: var(--blue); }
+.key.mod[data-lock] { background: var(--blue); color: #08122e; box-shadow: none; }
+body[data-typing] #keyboard-key { background: var(--blue); color: #08122e; }
+
+/* ---------------------------------------------------------------- deck */
+
+.deck { flex: none; padding: 0 var(--edge-r) calc(8px + var(--edge-b)) var(--edge-l); }
+
+.pad {
+  position: relative;
+  height: clamp(150px, 34vh, 330px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--deck);
+  overflow: hidden;
+  touch-action: none;
+}
+.pad .hint { max-width: 30ch; text-align: center; font-size: 14px; line-height: 1.5; color: var(--muted); pointer-events: none; transition: opacity 0.4s; }
+.pad .hint span { display: block; }
+.pad .hint span + span { margin-top: 8px; }
+.pad.used .hint { opacity: 0; }
+.pad-fit {
+  position: absolute;
+  right: 6px;
+  top: 6px;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--muted);
+}
+.pad-fit.down { background: var(--key); color: var(--ink); }
+
+.composer { display: none; align-items: stretch; gap: 6px; }
+.composer textarea {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  outline: 0;
+  resize: none;
+  padding: 10px 12px;
+  background: var(--deck);
+  color: var(--ink);
+  caret-color: var(--blue);
+  font: inherit;
+  font-size: 16px;
+  line-height: 22px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.composer textarea::placeholder { color: var(--muted); opacity: 1; }
+.composer .key { width: 44px; height: 44px; flex: none; }
+
+/* While typing, the phone keyboard takes the trackpad's place. */
+body[data-typing] .pad { display: none; }
+body[data-typing] .composer { display: flex; }
+body[data-typing] .deck { padding-bottom: 6px; }
+/* Keys beside the text box, for when the key rows are put away. */
+.composer .side { display: none; }
+
+/* ----------------------------------------------------- phone on its side */
+
+.float { display: none; }
+
+@media (orientation: landscape) {
+  .status { display: none; }
+  .wire { display: none; }
+  .keys, .deck { display: none; }
+  /* A phone on its side has a strip of screen left above its keyboard. The
+     text box and the keys typing cannot do without share one row of it, and
+     the picture gets the rest. */
+  body[data-typing] .deck { display: block; padding-top: 5px; padding-bottom: 5px; }
+  body[data-typing] .composer .side { display: inline-flex; }
+  body[data-typing] .composer textarea, body[data-typing] .composer .key { height: 38px; }
+  body[data-typing] .composer textarea { padding: 7px 12px; }
+  body[data-typing] .viewport { min-height: 48px; }
+
+  .float {
+    position: absolute;
+    top: calc(8px + env(safe-area-inset-top));
+    right: var(--edge-r);
+    display: flex;
+    gap: 2px;
+    padding: 3px;
+    border: 1px solid var(--line);
+    border-radius: 13px;
+    background: rgba(11, 18, 38, 0.82);
+    transition: opacity 0.5s;
+  }
+  .float.idle { opacity: 0.32; }
+  body[data-typing] .float { display: none; }
+}
+.tool {
+  width: 42px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--ink);
+}
+.tool.down { background: var(--key-down); }
+.float .when-touch, body[data-mode="touch"] .float .when-pad { display: none; }
+body[data-mode="touch"] .float .when-touch { display: block; }
+
+/* -------------------------------------------------------------- sheets */
+
+.sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: rgba(4, 8, 20, 0.5);
+}
+.sheet-body {
+  width: 100%;
+  max-width: 34rem;
+  max-height: min(78%, 620px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px max(14px, env(safe-area-inset-right)) calc(16px + var(--edge-b)) max(14px, env(safe-area-inset-left));
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  border-radius: 18px 18px 0 0;
+  background: var(--deck);
+  touch-action: pan-y;
+}
+.sheet h2 { margin: 16px 2px 8px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.grid { display: grid; gap: 6px; }
+.grid.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.grid.six { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.sheet .key { height: 44px; font-size: 13px; }
+
+/* Sending and receiving. */
+.grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.sheet .key.big { height: 68px; flex-direction: column; gap: 5px; font-size: 13.5px; }
+.sheet .key.big svg { width: 23px; height: 23px; color: var(--blue); }
+.share-text { display: flex; gap: 6px; margin-top: 6px; }
+.share-text textarea {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  max-height: 132px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--base);
+  color: var(--ink);
+  font: inherit;
+  line-height: 1.4;
+  resize: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.share-text textarea::placeholder { color: var(--muted); }
+.share-text textarea:focus { outline: 0; border-color: var(--blue); }
+.share-text .key { flex: none; width: 72px; }
+.offer { display: flex; align-items: center; gap: 10px; min-height: 58px; padding: 9px 9px 9px 12px; border-radius: 11px; background: var(--base); }
+.offer p { flex: 1; min-width: 0; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.offer p.empty { color: var(--muted); font-size: 13px; }
+.offer .key { flex: none; padding: 0 14px; }
+.moves { list-style: none; padding: 0; display: grid; gap: 4px; }
+.move { position: relative; display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: 0 10px; padding: 8px 8px 10px 11px; border-radius: 10px; background: var(--base); overflow: hidden; }
+.move svg { grid-row: 1 / span 2; width: 18px; height: 18px; color: var(--muted); }
+.move[data-state="done"] svg { color: var(--live); }
+.move[data-state="failed"] svg { color: var(--bad); }
+.move b { grid-column: 2; font-size: 14px; font-weight: 560; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.move span { grid-column: 2; font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.move button { grid-column: 3; grid-row: 1 / span 2; height: 34px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--key); color: var(--ink); font-size: 13px; font-weight: 560; }
+
+.choice { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 2px; padding: 3px; border-radius: 11px; background: var(--base); }
+.choice + .label, #screens { margin-top: 12px; }
+.choice button { height: 38px; border: 0; border-radius: 8px; background: none; color: var(--muted); font-size: 14px; font-weight: 560; white-space: nowrap; }
+.choice button[aria-checked="true"] { background: var(--key); color: var(--ink); }
+.label { margin: 0 2px 6px; font-size: 14px; }
+.label.spaced { margin-top: 14px; }
+.help { margin: 8px 2px 0; font-size: 13px; line-height: 1.4; color: var(--muted); }
+.help.first { margin-top: 0; }
+a.key { text-decoration: none; }
+
+.facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin: 0 2px; font-size: 13.5px; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 16px; }
+.actions.one { grid-template-columns: 1fr; margin-top: 10px; }
+
+/* ----------------------------------------------- where a finger landed */
+
+.rings { position: fixed; inset: 0; z-index: 5; pointer-events: none; overflow: hidden; }
+.ring {
+  position: absolute;
+  width: 52px;
+  height: 52px;
+  margin: -26px 0 0 -26px;
+  border: 2px solid var(--blue);
+  border-radius: 50%;
+  opacity: 0;
+}
+.ring.alt { border-color: var(--warn); }
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner { animation-duration: 2.4s; }
+  .float, .pad .hint { transition: none; }
+}

@@ -1,0 +1,393 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' ws: wss: http: https:; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; style-src 'self' 'unsafe-inline'">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#0b1226">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Connecta">
+<meta name="format-detection" content="telephone=no">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="manifest" href="app.webmanifest">
+<link rel="stylesheet" href="style.css">
+<title>Connecta</title>
+</head>
+<body data-show="start">
+
+<!-- Shown until this phone knows a laptop's pairing code. -->
+<main class="pair" id="pair" hidden>
+  <img src="icon.png" alt="" width="64" height="64">
+  <h1>Connect this phone to your laptop</h1>
+  <ol>
+    <li>Open Connecta on the laptop.</li>
+    <li id="pair-step">Point this phone's camera at the QR code in its window.</li>
+  </ol>
+  <div class="pair-scan" id="pair-scan" hidden>
+    <button type="button" id="scan-start">Scan the QR code</button>
+    <div class="finder" id="finder" hidden>
+      <video id="scan-camera" playsinline muted></video>
+      <button type="button" id="scan-stop">Cancel</button>
+    </div>
+  </div>
+  <form id="pair-form" autocomplete="off">
+    <label for="pair-code">No camera to hand? Type the 16 characters after the # in the link under the QR code.</label>
+    <div class="pair-row">
+      <input id="pair-code" inputmode="text" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="24" placeholder="pairing code">
+      <button type="submit">Connect</button>
+    </div>
+    <p class="pair-error" id="pair-error" role="alert" hidden></p>
+  </form>
+</main>
+
+<!-- A session with the laptop. -->
+<main class="stage" id="stage" hidden>
+  <header class="status" id="status" data-state="connecting">
+    <span class="dot" aria-hidden="true"></span>
+    <span class="host" id="host">Connecting</span>
+    <span class="target" id="target"></span>
+    <span class="ms" id="ms"></span>
+    <button type="button" class="handoff" data-do="share" data-late aria-label="Send and receive files and text">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 20V5m0 0L4.5 8.5M8 5l3.5 3.5M16 4v15m0 0 3.5-3.5M16 19l-3.5-3.5"/></svg>
+      <i class="share-dot" hidden></i>
+    </button>
+  </header>
+
+  <section class="viewport" id="viewport" aria-label="The laptop's screen">
+    <video id="screen" autoplay playsinline muted disablepictureinpicture></video>
+    <canvas id="cursor" width="1" height="1" aria-hidden="true"></canvas>
+    <div class="veil" id="veil" role="status">
+      <span class="spinner" aria-hidden="true"></span>
+      <p id="veil-text">Connecting</p>
+      <p class="number" id="veil-number" hidden></p>
+      <button type="button" id="veil-action" hidden></button>
+    </div>
+    <p class="note" id="note" role="status" hidden></p>
+    <div class="lower">
+      <!-- Something on its way between the two, or on offer from the laptop. -->
+      <div class="pass" id="pass" role="status" hidden>
+        <p id="pass-text" dir="auto"></p>
+        <button type="button" id="pass-action" hidden></button>
+        <button type="button" class="x" id="pass-close" aria-label="Dismiss">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+        <i class="sofar" id="pass-fill"></i>
+      </div>
+      <!-- A window in front on the laptop that Windows lets Connecta show and not work. -->
+      <div class="barred" id="barred" role="status" hidden>
+        <p id="barred-text"></p>
+        <button type="button" id="barred-leave" aria-label="Go back to the window that was in front before">Go back</button>
+      </div>
+    </div>
+    <!-- What this phone's camera is sending, when it is. -->
+    <video class="selfie" id="selfie" playsinline muted hidden></video>
+
+    <!-- With the phone on its side there is no room for a deck, so the tools float. -->
+    <nav class="float" id="float" aria-label="Tools">
+      <button type="button" class="tool" data-do="keyboard" data-late aria-label="Keyboard">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M7 14h10"/></svg>
+      </button>
+      <button type="button" class="tool" data-do="mode" data-late aria-label="Switch between trackpad and touch" id="mode-tool">
+        <svg viewBox="0 0 24 24" aria-hidden="true" class="when-pad"><rect x="4" y="3.5" width="16" height="17" rx="3"/><path d="M4 14.5h16M12 14.5v6"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true" class="when-touch"><path d="M9 11V5.5a1.5 1.5 0 0 1 3 0V11m0-1.5a1.5 1.5 0 0 1 3 0V11m0 0a1.5 1.5 0 0 1 3 0v3.5a6 6 0 0 1-6 6h-.8a5 5 0 0 1-4-2L4.5 14a1.6 1.6 0 0 1 2.6-1.8L9 14"/></svg>
+      </button>
+      <button type="button" class="tool" data-do="fit" data-late aria-label="Whole screen or close up">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15"/></svg>
+      </button>
+      <button type="button" class="tool" data-do="more" data-late aria-label="More keys">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle class="fill" cx="5" cy="12" r="1.7"/><circle class="fill" cx="12" cy="12" r="1.7"/><circle class="fill" cx="19" cy="12" r="1.7"/></svg>
+      </button>
+      <button type="button" class="tool" data-do="share" data-late aria-label="Send and receive files and text">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 20V5m0 0L4.5 8.5M8 5l3.5 3.5M16 4v15m0 0 3.5-3.5M16 19l-3.5-3.5"/></svg>
+        <i class="share-dot" hidden></i>
+      </button>
+      <button type="button" class="tool" data-do="menu" data-late aria-label="Settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 12h3M11 12h9M4 17h12M20 17h0"/><circle cx="16" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="18" cy="17" r="2"/></svg>
+      </button>
+    </nav>
+  </section>
+
+  <!-- The wire lights up each time something is sent to the laptop. -->
+  <div class="wire" aria-hidden="true"><i id="pulse"></i></div>
+
+  <nav class="keys" id="keys" aria-label="Keys">
+    <div class="keyrow extra">
+      <button type="button" class="key" data-key="esc" data-moves>Esc</button>
+      <button type="button" class="key" data-do="tab">Tab</button>
+      <button type="button" class="key mod" data-mod="ctrl" aria-pressed="false">Ctrl</button>
+      <button type="button" class="key mod" data-mod="alt" aria-pressed="false">Alt</button>
+      <button type="button" class="key mod" data-mod="shift" aria-pressed="false">Shift</button>
+      <button type="button" class="key mod" data-mod="win" aria-pressed="false">Win</button>
+      <button type="button" class="key" data-key="del" data-repeat>Del</button>
+      <button type="button" class="key" data-do="more" data-late aria-label="More keys">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle class="fill" cx="5" cy="12" r="1.7"/><circle class="fill" cx="12" cy="12" r="1.7"/><circle class="fill" cx="19" cy="12" r="1.7"/></svg>
+      </button>
+    </div>
+    <div class="keyrow">
+      <button type="button" class="key accent" data-do="keyboard" data-late aria-label="Keyboard" id="keyboard-key">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M7 14h10"/></svg>
+      </button>
+      <button type="button" class="key" data-key="left" data-moves data-repeat aria-label="Left arrow">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5m6-6-6 6 6 6"/></svg>
+      </button>
+      <button type="button" class="key" data-key="up" data-moves data-repeat aria-label="Up arrow">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>
+      </button>
+      <button type="button" class="key" data-key="down" data-moves data-repeat aria-label="Down arrow">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14m-6-6 6 6 6-6"/></svg>
+      </button>
+      <button type="button" class="key" data-key="right" data-moves data-repeat aria-label="Right arrow">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>
+      </button>
+      <button type="button" class="key" data-do="back" data-repeat aria-label="Backspace">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6-7z"/><path d="M12 9.5l5 5m0-5l-5 5"/></svg>
+      </button>
+      <button type="button" class="key" data-do="enter" aria-label="Enter">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 5v7a2 2 0 0 1-2 2H5"/><path d="M9 10l-4 4 4 4"/></svg>
+      </button>
+      <button type="button" class="key" data-do="menu" data-late aria-label="Settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 12h3M11 12h9M4 17h12"/><circle cx="16" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="18" cy="17" r="2"/></svg>
+      </button>
+    </div>
+  </nav>
+
+  <section class="deck">
+    <div class="pad" id="pad" aria-label="Trackpad">
+      <p class="hint" id="pad-hint">
+        <span>Slide a finger to move the pointer. Tap to click.</span>
+        <span>Two fingers scroll. Rest a finger, or tap with two, to right-click.</span>
+        <span>Tap, then touch and slide, to drag.</span>
+      </p>
+      <button type="button" class="pad-fit" data-do="fit" data-late aria-label="Whole screen or close up">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15"/></svg>
+      </button>
+    </div>
+    <div class="composer" id="composer">
+      <textarea id="text" dir="auto" rows="1" autocomplete="off" spellcheck="true" enterkeyhint="enter"
+        aria-label="Text to type on the laptop" placeholder="Type here"></textarea>
+      <!-- On its side the key rows are put away, and these stand in for them. -->
+      <button type="button" class="key side" data-do="back" data-repeat aria-label="Backspace">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6-7z"/><path d="M12 9.5l5 5m0-5l-5 5"/></svg>
+      </button>
+      <button type="button" class="key side" data-do="enter" aria-label="Enter">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 5v7a2 2 0 0 1-2 2H5"/><path d="M9 10l-4 4 4 4"/></svg>
+      </button>
+      <button type="button" class="key side" data-do="more" data-late aria-label="More keys">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle class="fill" cx="5" cy="12" r="1.7"/><circle class="fill" cx="12" cy="12" r="1.7"/><circle class="fill" cx="19" cy="12" r="1.7"/></svg>
+      </button>
+      <button type="button" class="key plain" data-do="hide" data-late aria-label="Hide the keyboard">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+      </button>
+    </div>
+  </section>
+</main>
+
+<!-- The keys there was no room for. -->
+<aside class="sheet" id="more" hidden aria-label="More keys">
+  <div class="sheet-body">
+    <h2>Move</h2>
+    <div class="grid six">
+      <button type="button" class="key" data-key="home" data-moves>Home</button>
+      <button type="button" class="key" data-key="end" data-moves>End</button>
+      <button type="button" class="key" data-key="pgup" data-moves data-repeat>PgUp</button>
+      <button type="button" class="key" data-key="pgdn" data-moves data-repeat>PgDn</button>
+      <button type="button" class="key" data-key="ins">Ins</button>
+      <button type="button" class="key" data-key="menu" data-moves>Menu</button>
+    </div>
+    <h2>Edit</h2>
+    <div class="grid four">
+      <button type="button" class="key" data-key="ctrl+z" data-moves>Undo</button>
+      <button type="button" class="key" data-key="ctrl+y" data-moves>Redo</button>
+      <button type="button" class="key" data-key="ctrl+a" data-moves>Select all</button>
+      <button type="button" class="key" data-key="ctrl+f" data-moves>Find</button>
+      <button type="button" class="key" data-key="ctrl+x" data-moves>Cut</button>
+      <button type="button" class="key" data-key="ctrl+c">Copy</button>
+      <button type="button" class="key" data-key="ctrl+v" data-moves>Paste</button>
+      <button type="button" class="key" data-key="ctrl+s">Save</button>
+    </div>
+    <h2>Windows</h2>
+    <div class="grid four">
+      <button type="button" class="key" data-key="alt+tab" data-moves>Last app</button>
+      <button type="button" class="key" data-key="win+tab" data-moves>All windows</button>
+      <button type="button" class="key" data-key="win+d" data-moves>Desktop</button>
+      <button type="button" class="key" data-key="alt+f4" data-moves>Close</button>
+      <button type="button" class="key" data-key="win" data-moves>Start</button>
+      <button type="button" class="key" data-key="win+e" data-moves>Files</button>
+      <button type="button" class="key" data-key="win+shift+s" data-moves>Snip</button>
+      <button type="button" class="key" data-key="ctrl+shift+esc" data-moves>Tasks</button>
+      <button type="button" class="key" data-key="ctrl+t" data-moves>New tab</button>
+      <button type="button" class="key" data-key="ctrl+w" data-moves>Close tab</button>
+      <button type="button" class="key" data-key="ctrl+tab" data-moves>Next tab</button>
+      <button type="button" class="key" data-key="f11" data-moves>Full screen</button>
+    </div>
+    <h2>Sound and video</h2>
+    <div class="grid six">
+      <button type="button" class="key" data-key="voldown" data-repeat aria-label="Volume down">Vol &minus;</button>
+      <button type="button" class="key" data-key="volup" data-repeat aria-label="Volume up">Vol +</button>
+      <button type="button" class="key" data-key="mute">Mute</button>
+      <button type="button" class="key" data-key="prev" aria-label="Previous track">Prev</button>
+      <button type="button" class="key" data-key="play" aria-label="Play or pause">Play</button>
+      <button type="button" class="key" data-key="next" aria-label="Next track">Next</button>
+    </div>
+    <h2>Function keys</h2>
+    <div class="grid six" id="fkeys"></div>
+  </div>
+</aside>
+
+<!-- Files and text, to the laptop and from it. -->
+<aside class="sheet" id="share" hidden aria-label="Send and receive">
+  <div class="sheet-body">
+    <h2 id="share-to">Send to the laptop</h2>
+    <div class="grid two">
+      <button type="button" class="key big" id="share-files">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3.5H7.5A1.5 1.5 0 0 0 6 5v14a1.5 1.5 0 0 0 1.5 1.5h9A1.5 1.5 0 0 0 18 19V7.5z"/><path d="M14 3.5v4h4M12 17v-5.5m0 0L9.8 13.7M12 11.5l2.2 2.2"/></svg>
+        <span>Files and photos</span>
+      </button>
+      <button type="button" class="key big" id="share-clip">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5.5" y="4.5" width="13" height="16" rx="2"/><path d="M9 4.5V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v.5M9 10h6M9 13.5h6M9 17h3.5"/></svg>
+        <span>What I copied</span>
+      </button>
+    </div>
+    <div class="share-text">
+      <textarea id="share-box" dir="auto" rows="1" autocomplete="off" aria-label="Text for the laptop's clipboard" placeholder="Or type text for its clipboard"></textarea>
+      <button type="button" class="key accent" id="share-send">Send</button>
+    </div>
+    <p class="help" id="share-help"></p>
+
+    <h2 id="share-from">Copied on the laptop</h2>
+    <div class="offer">
+      <p id="offer-text" dir="auto"></p>
+      <button type="button" class="key accent" id="offer-take" hidden></button>
+    </div>
+
+    <div id="clip-setting" hidden>
+      <h2>The two clipboards</h2>
+      <div class="choice" role="radiogroup" aria-label="The two clipboards" data-setting="clip">
+        <button type="button" role="radio" data-value="on">Shared</button>
+        <button type="button" role="radio" data-value="off">Kept apart</button>
+      </div>
+      <p class="help" id="clip-help"></p>
+    </div>
+
+    <h2 id="moves-title" hidden>Sent and received</h2>
+    <ul class="moves" id="moves"></ul>
+    <input type="file" id="share-pick" multiple hidden>
+  </div>
+</aside>
+
+<aside class="sheet" id="menu" hidden aria-label="Settings">
+  <div class="sheet-body">
+    <h2>Picture</h2>
+    <p class="label" id="height-label">Sharpness</p>
+    <div class="choice" role="radiogroup" aria-labelledby="height-label" data-setting="height">
+      <button type="button" role="radio" data-value="0">Full</button>
+      <button type="button" role="radio" data-value="1080">1080p</button>
+      <button type="button" role="radio" data-value="720">720p</button>
+    </div>
+    <p class="label" id="fps-label">Pictures a second</p>
+    <div class="choice" role="radiogroup" aria-labelledby="fps-label" data-setting="fps">
+      <button type="button" role="radio" data-value="30">30</button>
+      <button type="button" role="radio" data-value="60">60</button>
+      <button type="button" role="radio" data-value="120">120</button>
+    </div>
+    <p class="label" id="mbps-label">Most data to use, in megabits a second</p>
+    <div class="choice" role="radiogroup" aria-labelledby="mbps-label" data-setting="mbps">
+      <button type="button" role="radio" data-value="3">3</button>
+      <button type="button" role="radio" data-value="8">8</button>
+      <button type="button" role="radio" data-value="15">15</button>
+      <button type="button" role="radio" data-value="40">40</button>
+    </div>
+    <div id="codec-setting" hidden>
+      <p class="label" id="codec-label">Picture format</p>
+      <div class="choice" role="radiogroup" aria-labelledby="codec-label" data-setting="codec">
+        <button type="button" role="radio" data-value="h264">H.264</button>
+        <button type="button" role="radio" data-value="h265">H.265</button>
+      </div>
+      <p class="help">H.265 draws a sharper picture from the same data, which shows most on a slow connection. If this phone does not show it, Connecta goes back to H.264 by itself.</p>
+    </div>
+    <p class="help" id="picture-help"></p>
+    <div id="screens" hidden>
+      <p class="label" id="monitor-label">Which screen</p>
+      <div class="choice" role="radiogroup" aria-labelledby="monitor-label" data-setting="monitor"></div>
+    </div>
+
+    <h2>Sound</h2>
+    <div class="choice" role="radiogroup" aria-label="The laptop's sound" data-setting="sound">
+      <button type="button" role="radio" data-value="off">Stays on the laptop</button>
+      <button type="button" role="radio" data-value="on">Plays on this phone</button>
+    </div>
+    <p class="help" id="sound-help"></p>
+
+    <h2>Typing</h2>
+    <p class="label" id="newline-label">A new line in your text</p>
+    <div class="choice" role="radiogroup" aria-labelledby="newline-label" data-setting="newline">
+      <button type="button" role="radio" data-value="soft">Stays a new line</button>
+      <button type="button" role="radio" data-value="enter">Presses Enter</button>
+    </div>
+    <p class="help" id="newline-help"></p>
+    <p class="label spaced" id="autokey-label">A tap on a text box on the laptop</p>
+    <div class="choice" role="radiogroup" aria-labelledby="autokey-label" data-setting="autokey">
+      <button type="button" role="radio" data-value="on">Opens the keyboard</button>
+      <button type="button" role="radio" data-value="off">Does nothing</button>
+    </div>
+
+    <h2>The laptop's screen</h2>
+    <div class="choice" role="radiogroup" aria-label="The laptop's own screen" data-setting="screen">
+      <button type="button" role="radio" data-value="on">On</button>
+      <button type="button" role="radio" data-value="off">Off, but shown here</button>
+    </div>
+    <p class="help" id="screen-help"></p>
+
+    <div id="camera-offer" hidden>
+      <h2>Camera and microphone</h2>
+      <p class="label" id="camera-label">Programs on the laptop see through this phone's camera</p>
+      <div class="choice" role="radiogroup" aria-labelledby="camera-label" data-setting="camera">
+        <button type="button" role="radio" data-value="off">Off</button>
+        <button type="button" role="radio" data-value="user">Front</button>
+        <button type="button" role="radio" data-value="environment">Back</button>
+      </div>
+      <p class="help" id="camera-help"></p>
+      <p class="label spaced" id="mic-label">Programs on the laptop hear through this phone's microphone</p>
+      <div class="choice" role="radiogroup" aria-labelledby="mic-label" data-setting="mic">
+        <button type="button" role="radio" data-value="off">Off</button>
+        <button type="button" role="radio" data-value="on">On</button>
+      </div>
+      <p class="help" id="mic-help"></p>
+    </div>
+
+    <div id="app-offer" hidden>
+      <h2>The Android app</h2>
+      <p class="help first">The app fills the screen and connects from other networks too. Install it once, then pass this pairing to it.</p>
+      <div class="actions">
+        <a class="key" id="app-get" href="connecta.apk" download="Connecta.apk">Install the app</a>
+        <a class="key" id="app-open" href="#">Open in the app</a>
+      </div>
+    </div>
+
+    <div id="app-update" hidden>
+      <h2>Update this app</h2>
+      <p class="help first" id="app-update-help"></p>
+      <div class="actions one">
+        <a class="key accent" id="app-update-get" href="#">Get the new version</a>
+      </div>
+    </div>
+
+    <h2>Connection</h2>
+    <dl class="facts" id="facts"></dl>
+    <div class="actions">
+      <button type="button" class="key" id="leave">Disconnect</button>
+      <button type="button" class="key danger" id="forget">Forget this laptop</button>
+    </div>
+  </div>
+</aside>
+
+<div class="rings" id="rings" aria-hidden="true"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

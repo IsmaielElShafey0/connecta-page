@@ -1,0 +1,11 @@
+{
+  "name": "Connecta",
+  "short_name": "Connecta",
+  "description": "Use your laptop from your phone.",
+  "start_url": "./",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
+  "background_color": "#0b1226",
+  "theme_color": "#0b1226",
+  "icons": [{ "src": "icon.png", "sizes": "180x180", "type": "image/png", "purpose": "any" }]
+}

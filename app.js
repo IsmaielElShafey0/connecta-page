@@ -1,0 +1,2176 @@
+// Connecta on the phone: pairs with the laptop, shows its screen, and turns
+// touches and typing into pointer moves and keystrokes there.
+
+import { Link, RelayLink, Lookout } from './signal.js';
+import { thisDevice } from './device.js';
+import { Session, takesHevc } from './session.js';
+import { View } from './view.js';
+import { Pointer } from './pointer.js';
+import { Gestures } from './gestures.js';
+import { Keys, bindKeys } from './keys.js';
+import { Gauge } from './gauge.js';
+import { Share, human } from './share.js';
+
+const $ = (id) => document.getElementById(id);
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const sideways = matchMedia('(orientation: landscape)');
+
+// ------------------------------------------------------------- what's kept
+
+const store = {
+  get(name, fallback) {
+    try { return localStorage.getItem('connecta.' + name) ?? fallback; } catch (_) { return fallback; }
+  },
+  set(name, value) {
+    try { localStorage.setItem('connecta.' + name, value); } catch (_) {}
+  },
+  drop(name) {
+    try { localStorage.removeItem('connecta.' + name); } catch (_) {}
+  },
+};
+
+const settings = {
+  height: Number(store.get('height', '0')),
+  fps: Number(store.get('fps', '60')),
+  mbps: Number(store.get('mbps', '15')),
+  newline: store.get('newline', 'soft'),
+  mode: store.get('mode', 'pad'),
+  sound: store.get('sound', 'off'),
+  monitor: Number(store.get('monitor', '0')),
+  // The picture as H.264, which every phone shows, or as H.265 where both
+  // sides can: the same picture in fewer bits (from 0.8.0).
+  codec: store.get('codec', 'h264'),
+  autokey: store.get('autokey', 'on'),
+  // Which of this phone's cameras the laptop's programs get, and whether
+  // they get its microphone. Neither is on until a program there uses it.
+  camera: store.get('camera', 'off'),
+  mic: store.get('mic', 'off'),
+  // Whether what is copied on one of the two is ready to paste on the other.
+  clip: store.get('clip', 'on'),
+  // The laptop's own screen. Not remembered here: the laptop keeps it as it
+  // was left, and says which that is each time this phone connects.
+  screen: 'on',
+};
+
+// Inside the Android app the page is told which version of the app it is in.
+const appVersion = (/ConnectaApp\/([\d.]+)/.exec(navigator.userAgent) || [])[1] || '';
+let toldUpdate = false;
+// Whether the laptop and this phone's browser both do H.265 (see connect).
+let hevcOffered = false;
+
+/** Whether version `a` comes before version `b`. */
+function older(a, b) {
+  const [x, y] = [a, b].map((v) => String(v).split('.').map(Number));
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0);
+  }
+  return false;
+}
+
+// A pairing code is 16 characters. It arrives in the link the QR code holds,
+// after the #, which browsers keep to themselves.
+function readCode(text) {
+  const tail = String(text || '').trim().split('#').pop().toLowerCase().replace(/[^a-z2-7]/g, '');
+  return tail.length === 16 ? tail : '';
+}
+
+const linked = readCode(location.hash);
+let code = linked;
+if (code) {
+  store.set('code', code);
+  // Take it out of the address bar, so a shared screenshot or link does not carry it.
+  history.replaceState(null, '', location.pathname + location.search);
+} else {
+  code = readCode(store.get('code', ''));
+}
+
+// This page is served by the laptop, packed into the Android app, and can
+// stand on the internet as well, for a browser that is nowhere near the
+// laptop to load (the link for any network in the Connecta window). There
+// it comes over HTTPS, and a browser lets such a page talk to nothing that
+// is not secure too: not to the laptop's own address at home. So from there
+// the laptop is always found on the relay, at home as well; the picture
+// still takes the short way once the two have found each other.
+const hosted = location.protocol === 'https:' && !appVersion;
+const DEFAULT_RELAY = 'https://ntfy.sh';
+
+// Where to look for the laptop: its own address on the home network, and
+// the relay it listens on for phones that are somewhere else. When the
+// laptop itself served this page, its address is the page's.
+const asked = new URLSearchParams(location.search);
+if (hosted && linked) {
+  // The link names the relay when it is not the usual one, and what a link
+  // names holds until the next link.
+  store.set('relay', asked.get('relay') || DEFAULT_RELAY);
+}
+const places = {
+  lan: asked.get('lan') ?? store.get('lan', location.protocol === 'http:' ? location.host : ''),
+  relay: hosted ? store.get('relay', DEFAULT_RELAY) : asked.get('relay') ?? store.get('relay', ''),
+};
+
+/** Whether the laptop can be asked directly from this page. */
+function directWay() {
+  return !!places.lan && places.lan !== 'none' && (!hosted || places.lan === location.host);
+}
+
+/**
+ * Opens a line to the laptop, the direct way if it answers, the long way
+ * round if not. Throws 'unpaired' or 'unreachable', the latter with what
+ * the relay knew of the laptop (see RelayLink). `quietly` asks the laptop
+ * itself only, which costs the relay nothing.
+ */
+async function reach(quietly = false) {
+  const direct = directWay();
+  const errors = [];
+  const tries = [];
+  let relayed = null;
+  const note = (attempt) => attempt.catch((e) => { errors.push(e.message); throw e; });
+  if (direct) {
+    const secure = location.protocol === 'https:' && places.lan === location.host;
+    tries.push(note(new Link(code, (secure ? 'wss://' : 'ws://') + places.lan + '/s', thisDevice()).open()));
+  }
+  let winner = null;
+  if (places.relay && !quietly) {
+    // At home the direct line answers within a moment, so give it a head
+    // start, and leave the relay alone if it gets there.
+    const server = places.relay;
+    const head = new Promise((resolve) => setTimeout(resolve, direct ? 1200 : 0));
+    tries.push(note(head.then(() => {
+      if (winner) throw new Error('unneeded');
+      const far = new RelayLink(code, server, thisDevice());
+      // What the laptop said as it went is worth saying before the wait
+      // for an answer, which will hardly come, is over.
+      far.onword = (word) => {
+        if (!winner && !session && !hasPicture && !quietly) veil(saidGone(word));
+      };
+      return far.open().catch((e) => { relayed = e; throw e; });
+    })));
+  }
+  if (!tries.length) throw new Error('unreachable');
+  try {
+    winner = await Promise.any(tries);
+  } catch (_) {
+    // On a quiet look a stranger at the laptop's address proves nothing.
+    const error = new Error(errors.includes('unpaired') && !quietly ? 'unpaired' : 'unreachable');
+    throw Object.assign(error, relayed ? { word: relayed.word, opened: relayed.opened, refused: relayed.refused, skew: relayed.skew } : {});
+  }
+  for (const attempt of tries) attempt.then((other) => { if (other !== winner) other.close(); }, () => {});
+  if (!winner.slow) {
+    // Remember where it was, and where it says to look from elsewhere.
+    places.lan = places.lan || location.host;
+    places.relay = winner.relay || '';
+    store.set('lan', places.lan);
+    store.set('relay', places.relay);
+  } else if (winner.lan && !hosted && places.lan !== 'none' && winner.lan !== places.lan) {
+    // Found the long way round, and the laptop says where it is at home
+    // today. Its address there changes now and then, and a phone that kept
+    // the old one would go the long way at home too.
+    places.lan = winner.lan;
+    store.set('lan', winner.lan);
+  }
+  return winner;
+}
+
+// ------------------------------------------------------------- the pieces
+
+const view = new View($('viewport'), $('screen'), $('cursor'));
+const gauge = new Gauge($('screen'));
+view.preferred = Math.min(4, Math.max(0.2, Number(store.get('zoom', '0.5')) || 0.5));
+view.onzoom = (zoom) => store.set('zoom', zoom.toFixed(3));
+let link = null;
+let session = null;
+let hostName = '';
+let attempt = 0;
+let busy = false;
+let leaving = false;
+let retryTimer = 0;
+let lostTimer = 0;
+let parkTimer = 0;
+let noteTimer = 0;
+let hasPicture = false;
+// The laptop said its picture is gone for now (its lock screen, say).
+let paused = false;
+let wakeLock = null;
+let info = { encoder: '', stream: '' };
+// What the once-a-second look at the connection remembers (see keepWatch).
+const watch = { tick: 0, since: 0, line: 0, decoded: -1, received: 0, stuckAt: 0, stuckFrom: 0, asked: false, restarted: -1e9, report: null, said: '', busy: false, hold: false, bytes: 0, media: 0 };
+
+function pulse() {
+  if (!calm && $('pulse').animate) {
+    $('pulse').animate([{ opacity: 1 }, { opacity: 0 }], { duration: 320, easing: 'ease-out' });
+  }
+}
+
+function send(line) {
+  if (!session || !session.send(line)) return false;
+  pulse();
+  return true;
+}
+
+function note(text, ms = 3200) {
+  clearTimeout(noteTimer);
+  $('note').textContent = text;
+  $('note').hidden = false;
+  noteTimer = setTimeout(() => { $('note').hidden = true; }, ms);
+}
+
+const keys = new Keys({ box: $('text'), send, note, host: () => hostName || 'the laptop' });
+keys.soft = settings.newline !== 'enter';
+const pointer = new Pointer({ view, send, moved: () => keys.forget(), held: (fn) => keys.held(fn) });
+
+// -------------------------------------------------------------- screens
+
+function show(which) {
+  document.body.dataset.show = which;
+  $('pair').hidden = which !== 'pair';
+  $('stage').hidden = which !== 'stage';
+}
+
+/** Covers the picture with a message. `action` adds a button: [label, fn]. `number` shows large under it. */
+function veil(text, { spin = true, action = null, number = '' } = {}) {
+  $('veil').hidden = false;
+  $('veil').classList.toggle('still', !spin);
+  $('veil-text').textContent = text;
+  $('veil-number').hidden = !number;
+  $('veil-number').textContent = number;
+  $('veil-action').hidden = !action;
+  if (action) {
+    $('veil-action').textContent = action[0];
+    $('veil-action').onclick = action[1];
+  }
+}
+
+function unveil() {
+  $('veil').hidden = true;
+}
+
+function setStatus(state) {
+  $('status').dataset.state = state;
+  $('host').textContent = state === 'connected' ? hostName : state === 'off' ? 'Not connected' : 'Connecting';
+  if (state !== 'connected') {
+    $('ms').textContent = '';
+    $('target').textContent = '';
+  }
+}
+
+function unpair(message) {
+  closeAll();
+  store.drop('code');
+  code = '';
+  show('pair');
+  stopScan();
+  $('pair-error').hidden = !message;
+  $('pair-error').textContent = message || '';
+}
+
+// ------------------------------------------------------------ connecting
+
+/**
+ * Finds the laptop and starts a session. `quietly`: the laptop itself is
+ * asked, not the relay, and the screen stays as it is unless it answers
+ * (see `rest`).
+ */
+async function connect({ quietly = false } = {}) {
+  clearTimeout(retryTimer);
+  if (busy || !code) return;
+  busy = true;
+  leaving = false;
+  paused = false;
+  if (!quietly) {
+    away.wanted = false;
+    show('stage');
+    setStatus('connecting');
+    if (!hasPicture) veil(far.note || away.note || (attempt ? 'Reconnecting' : 'Connecting to your laptop'));
+  }
+
+  try {
+    if (!link || !link.connected) link = await reach(quietly);
+  } catch (e) {
+    busy = false;
+    link = null;
+    if (e.message === 'unpaired') {
+      return unpair('That pairing code is not the laptop\'s current one. Scan the QR code in the Connecta window again.');
+    }
+    // The phone moved to another network while this was under way: what
+    // it found out belongs to the old one.
+    if (moved) {
+      moved = false;
+      return startOver();
+    }
+    if (quietly) {
+      // Asked for in earnest while this was under way.
+      if (away.wanted) return tryAgain();
+      return rest();
+    }
+    if (places.relay) return absent(e);
+    // On its own Wi-Fi the laptop says when it is going, and why.
+    return retry(away.word && away.word.t === 'gone'
+      ? saidGone(away.word)
+      : 'Can\'t reach the laptop. Check that Connecta is running on it and that this phone is on the same Wi-Fi. ' +
+        'To connect from other networks, turn on "Reach from other networks" in Connecta\'s menu on the laptop.');
+  }
+  // Let go of while it was being found.
+  if (leaving) {
+    busy = false;
+    link.close();
+    link = null;
+    return;
+  }
+  away.wanted = false;
+  if (quietly) {
+    setStatus('connecting');
+    veil('Connecting to your laptop');
+  }
+  hostName = link.host || 'Laptop';
+  store.set('host', hostName);
+
+  // The pairing code found the laptop. Whether this device may connect is
+  // for someone at the laptop to say, once (device.js).
+  const reached = link;
+  try {
+    await reached.admit((number) => {
+      door.number = number;
+      door.note = startOf(laptopName()) + ' is asking whether to let this device in. ' +
+        'Check that the window on its screen shows this number, then choose "Always allow" there.';
+      if (link === reached && !leaving) {
+        show('stage');
+        setStatus('connecting');
+        veil(door.note, { number });
+        // The person is on their way to the laptop: keep this in sight.
+        keepAwake();
+      }
+    });
+  } catch (e) {
+    busy = false;
+    door.note = door.number = '';
+    reached.close();
+    if (link === reached) link = null;
+    if (leaving) return;
+    if (moved) {
+      moved = false;
+      return startOver();
+    }
+    return shutOut(e.message);
+  }
+  door.note = door.number = '';
+  door.again = 0;
+  // Let go of while someone was being asked.
+  if (leaving || link !== reached) {
+    busy = false;
+    reached.close();
+    if (link === reached) link = null;
+    return;
+  }
+  if (!link.heeded) {
+    link.heeded = true;
+    link.listen(onWord);
+  }
+
+  // H.265 where this phone's person chose it, the laptop encodes it and
+  // this phone's browser takes it.
+  hevcOffered = !!link.hevc && takesHevc();
+  $('codec-setting').hidden = !hevcOffered;
+  const mine = (session = new Session(link, { hevc: hevcOffered && settings.codec === 'h265' }));
+  gauge.watch(mine);
+  share.attach(mine);
+  info.aim = 0;
+  info.twice = false;
+  const on = (name, fn) => mine.addEventListener(name, (e) => { if (session === mine) fn(e.detail); });
+  on('state', onState);
+  on('video', (stream) => {
+    $('screen').srcObject = stream;
+    play();
+  });
+  on('open', () => {
+    sendPicture();
+    sendSound();
+    sendTyping();
+    send('p' + performance.now());
+    // What this phone is, for the laptop's log when something needs looking into.
+    // "whole": the browser kept sps-pps-idr-in-keyframe (session.js), and
+    // waits for a whole picture's settings before it draws it.
+    const local = (session && session.pc && session.pc.localDescription && session.pc.localDescription.sdp) || '';
+    // The video formats this phone's browser can take, for the log: H.265
+    // would draw the same picture with a quarter fewer bits (from 0.7.3).
+    let formats = [];
+    try {
+      const codecs = (RTCRtpReceiver.getCapabilities && RTCRtpReceiver.getCapabilities('video') || {}).codecs || [];
+      formats = [...new Set(codecs.map((c) => c.mimeType.replace('video/', '')).filter((m) => !/^(rtx|red|ulpfec|flexfec-03)$/i.test(m)))];
+    } catch (_) {}
+    send(JSON.stringify({
+      t: 'client', app: appVersion, agent: navigator.userAgent,
+      page: hosted ? location.host : '',
+      screen: [screen.width, screen.height, window.devicePixelRatio || 1],
+      whole: local.includes('sps-pps-idr-in-keyframe=1'),
+      formats,
+      hevc: !!mine.hevc,
+    }));
+    // Why the last session was given up, if this phone gave it up itself.
+    if (watch.said) {
+      trouble(watch.said);
+      watch.said = '';
+    }
+    // And what kept it from finding the laptop before this, if something did.
+    const missed = store.get('missed', '');
+    if (missed) {
+      trouble(missed);
+      store.drop('missed');
+    }
+    offerApp();
+    // What this phone offers the laptop's programs. Whether the laptop's own
+    // screen is dark is the laptop's to say, and it says so as it greets:
+    // it stays as it was left, and someone there may have switched it back on.
+    offerCamera();
+    offerMic();
+  });
+  on('line', onLine);
+  on('shape', (bytes) => view.setShape(bytes));
+
+  try {
+    // Not for ever: a connection closed while it is being set up can leave
+    // the browser's own steps waiting for good, and with them every later
+    // try, which waits for this one.
+    const closed = new Promise((resolve) => mine.addEventListener('state', (e) => { if (e.detail === 'closed') resolve(); }));
+    await Promise.race([mine.start(), closed]);
+  } catch (e) {
+    mine.close();
+  }
+  busy = false;
+  // The phone moved to another network while this was under way, on the
+  // old one for all anyone knows: start over on the new one.
+  if (moved) {
+    moved = false;
+    if (!leaving) startOver();
+  }
+}
+
+// A laptop from 0.8.2 lets in only devices that someone at its screen has
+// allowed. While it asks about this one, the page says so, with the number
+// the laptop's window shows too.
+const door = { note: '', number: '', again: 0, barred: 0 };
+
+/** The laptop did not let this device in: `why` is as signal.js gives it. */
+function shutOut(why) {
+  const laptop = laptopName();
+  clearTimeout(retryTimer);
+  // The line went while someone was being asked, or the laptop said to
+  // start over (the question took too long to put).
+  if (why === 'closed' || (why === 'again' && door.again++ < 2)) return retry();
+  door.again = 0;
+  setStatus('off');
+  veil(
+    why === 'refused' ? 'Someone at ' + laptop + ' refused this device. It can ask again in ten minutes.'
+      : why === 'busy' ? 'Too many devices are asking ' + laptop + ' at once. Try again in a few minutes.'
+        : why === 'proof' ? startOf(laptop) + ' could not check which device this is. Set this device\'s date and time to automatic, then ask again.'
+          : 'Nobody at ' + laptop + ' answered. A new device has to be allowed on the laptop\'s own screen, once. After that it connects from anywhere.',
+    { spin: false, action: ['Ask again', tryAgain] },
+  );
+  // Not asked again by itself: every question is a window on the laptop.
+  if (wakeLock) {
+    wakeLock.release().catch(() => {});
+    wakeLock = null;
+  }
+}
+
+function retry(message, wait) {
+  attempt++;
+  setStatus('connecting');
+  if (message && attempt >= 2) veil(message);
+  clearTimeout(retryTimer);
+  if (!document.hidden && !leaving) retryTimer = setTimeout(connect, wait || Math.min(3000, 400 * 2 ** Math.min(attempt, 3)));
+}
+
+// The laptop is not to be found: asleep, switched off, or without a way to
+// the internet. Asking again finds out when that changes, but away from home
+// every question is a message through the relay, and the public one takes
+// only so many a day from one network: a phone left asking every few
+// seconds had used them up within the hour, and after that could not find a
+// laptop that was back. So the questions get further apart and then stop,
+// and the phone listens instead. The laptop leaves word on the relay as it
+// goes, and when it is back (src/relay.rs); hearing that costs nothing, and
+// tells the person what happened. At home the laptop itself goes on being
+// asked, which costs nobody anything.
+const away = { tries: 0, note: '', word: null, lookout: null, cut: false, wanted: false };
+const AWAY_WAITS = [2500, 6000, 15000, 45000, 120000];
+const ASK_AT_HOME_EVERY = 6000;
+
+const laptopName = () => hostName || store.get('host', '') || 'the laptop';
+const startOf = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** "at 09:26", and the day when it was not today. */
+function when(ts) {
+  const at = new Date(ts * 1000);
+  const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(at).setHours(0, 0, 0, 0)) / 86400000);
+  return days === 0 ? 'at ' + time : days === 1 ? 'yesterday at ' + time : 'on ' + at.toLocaleDateString([], { day: 'numeric', month: 'short' }) + ' at ' + time;
+}
+
+/** What the laptop said as it went. */
+function saidGone(word) {
+  const laptop = laptopName();
+  const at = word.ts ? ' ' + when(word.ts) : '';
+  switch (word.why) {
+    case 'sleep': return startOf(laptop) + ' went to sleep' + at + '. This connects by itself when it wakes up.';
+    case 'off': return startOf(laptop) + ' was shut down or restarted' + at + '. This connects by itself when it is on again.';
+    case 'quit': return 'Connecta was closed on ' + laptop + at + '. This connects by itself when it is started again.';
+    case 'apart': return '"Reach from other networks" was turned off on ' + laptop + at + '. It can only be reached on its own Wi-Fi until that is turned on again.';
+    default: return startOf(laptop) + ' went away' + at + '.';
+  }
+}
+
+/** Why the laptop was not found, from what the relay knew (see RelayLink). */
+function whyAbsent(found, word) {
+  const laptop = laptopName();
+  if (found.refused === 429) {
+    return 'The relay that finds ' + laptop + ' has taken as many messages from this network as it allows for now. Try again in a while.';
+  }
+  if (!found.opened) {
+    return navigator.onLine === false
+      ? 'This device is offline.'
+      : 'Can\'t reach ' + laptop + '. Check this device\'s internet connection, and that the laptop is switched on and awake.';
+  }
+  if (word && word.t === 'gone') return saidGone(word);
+  if (Math.abs(found.skew || 0) > 240) {
+    return startOf(laptop) + ' does not answer, and this device\'s clock is ' + Math.round(Math.abs(found.skew) / 60) +
+      ' minutes off. Set its date and time to automatic: the laptop takes no message with the wrong time on it.';
+  }
+  if (word) return startOf(laptop) + ' does not answer. It may be asleep, switched off or without internet.';
+  return 'Can\'t find the laptop. It has to be switched on and awake, with Connecta running' +
+    (hosted || appVersion ? ' and "Reach from other networks" turned on in Connecta\'s menu.' : '.');
+}
+
+/** The same for the laptop's log, which gets it when the laptop is next found. */
+function noteMissed(found, word) {
+  if (store.get('missed', '')) return;
+  const said = word ? ', whose last word was "' + (word.t === 'gone' ? word.why || 'gone' : 'here') + '" ' + when(word.ts) : ', which had left no word';
+  const why = found.refused === 429 ? 'the relay took no more messages from its network'
+    : !found.opened ? 'it could not reach the relay'
+      : 'the relay was there and the laptop' + said + ', gave no answer';
+  store.set('missed', 'earlier, ' + when(Date.now() / 1000) + ' by its clock, it looked for the laptop and did not find it: ' + why);
+}
+
+function absent(found) {
+  if (found.word && (!away.word || found.word.ts >= away.word.ts)) away.word = found.word;
+  const word = away.word;
+  away.tries++;
+  away.cut = !found.opened;
+  away.note = whyAbsent(found, word);
+  noteMissed(found, word);
+  lookOut();
+  // After word that it was going, one more look in case it is just back.
+  const more = word && word.t === 'gone' ? 1 : AWAY_WAITS.length;
+  if (found.refused === 429 || away.tries > more) {
+    setStatus('off');
+    veil(away.note, { spin: false, action: ['Try again', tryAgain] });
+    // Nothing here needs the phone's screen held on any more.
+    if (wakeLock) {
+      wakeLock.release().catch(() => {});
+      wakeLock = null;
+    }
+    return rest();
+  }
+  setStatus('connecting');
+  veil(word && word.t === 'gone' ? away.note : away.note + ' Trying again.');
+  clearTimeout(retryTimer);
+  if (!document.hidden && !leaving) retryTimer = setTimeout(connect, AWAY_WAITS[away.tries - 1]);
+}
+
+/** While no more is asked of the relay, the laptop itself still is, where it can be. */
+function rest() {
+  clearTimeout(retryTimer);
+  if (leaving || document.hidden || !directWay()) return;
+  retryTimer = setTimeout(() => connect({ quietly: true }), ASK_AT_HOME_EVERY);
+}
+
+function tryAgain() {
+  away.tries = 0;
+  attempt = 0;
+  // A quiet look is under way: this one follows it.
+  if (busy) {
+    away.wanted = true;
+    if (door.note) veil(door.note, { number: door.number });
+    else if (!hasPicture) veil(away.note || 'Connecting to your laptop');
+    return;
+  }
+  away.wanted = false;
+  connect();
+}
+
+/** Listens for the laptop's word that it is back. */
+function lookOut() {
+  if (away.lookout || !places.relay) return;
+  away.lookout = new Lookout(code, places.relay, away.word ? away.word.ts : 0, (word) => {
+    away.word = word;
+    if (session || leaving) return;
+    if (word.t === 'here') return tryAgain();
+    away.note = saidGone(word);
+    if (!busy) veil(away.note, { spin: false, action: ['Try again', tryAgain] });
+  }, () => {
+    // The relay could not be reached before, and now it can.
+    if (away.cut && !session && !leaving) {
+      away.cut = false;
+      tryAgain();
+    }
+  });
+}
+
+function foundAgain() {
+  if (away.lookout) away.lookout.stop();
+  Object.assign(away, { tries: 0, note: '', word: null, lookout: null, cut: false, wanted: false });
+}
+
+/** The laptop's word on the line of a session: it is going, and why. */
+function onWord(message) {
+  if (message.t !== 'gone' && message.t !== 'here') return;
+  away.word = { t: message.t, why: String(message.why || ''), ts: Number(message.ts) || 0 };
+  if (message.t !== 'gone' || leaving) return;
+  // No need to find out the slow way, from a picture that stops.
+  away.note = saidGone(away.word);
+  if (link) link.close();
+  link = null;
+  if (session) session.close();
+}
+
+// Away from home the laptop can be found, through the relay, and still be
+// out of reach: its router, or this phone's network, may not let the two
+// connect to each other. Trying again helps little then, and every try
+// costs the relay a few messages, of which it allows only so many a day.
+// So the tries get further apart and then stop, and the phone says why.
+const far = { failures: 0, note: '' };
+const FAR_WAITS = [1500, 6000, 20000, 60000];
+
+function farFailure(blocked, answered) {
+  const laptop = hostName || 'the laptop';
+  far.failures++;
+  far.note = blocked
+    ? 'Found ' + laptop + ', but its router is keeping this phone out. Mobile networks need one rule in that router. ' +
+      'On ' + laptop + ', open Connecta\'s menu and choose "Mobile networks" for the steps.'
+    : answered
+      ? 'Found ' + laptop + ', but this network and the one it is on will not let the two connect to each other.'
+      : 'Found ' + laptop + ', but it did not answer the request to connect.';
+  if (far.failures > FAR_WAITS.length) {
+    setStatus('off');
+    veil(far.note, { spin: false, action: ['Try again', () => { far.failures = 0; attempt = 0; connect(); }] });
+    return;
+  }
+  veil(far.note + ' Trying again.');
+  retry(undefined, FAR_WAITS[far.failures - 1]);
+}
+
+function onState(state) {
+  clearTimeout(lostTimer);
+  if (state === 'connected') {
+    attempt = 0;
+    watch.since = 0;
+    far.failures = 0;
+    far.note = '';
+    door.barred = 0;
+    foundAgain();
+    if (session) session.reached = true;
+    setStatus('connected');
+    if (hasPicture) unveil();
+    else veil('Waiting for the screen');
+    keepAwake();
+  } else if (state === 'lost') {
+    setStatus('connecting');
+    // The network often comes back by itself. Give it a few seconds.
+    lostTimer = setTimeout(() => { if (session) session.close(); }, 6000);
+  } else if (state === 'closed') {
+    $('barred').hidden = true;
+    // Found through the relay, and never got through.
+    const stranded = session && !session.reached && link && link.slow;
+    const [blocked, answered] = [!!(session && session.blocked), !!(session && session.answer)];
+    // The laptop took the request for one from a device nobody has let in.
+    const barred = !!(session && session.barred);
+    session = null;
+    share.attach(null);
+    hasPicture = false;
+    stopCamera();
+    stopMic();
+    // The next look for the laptop asks afresh whether it is there. A line
+    // to the relay stays up whatever becomes of the laptop, and a session
+    // offered down it to a laptop that has gone waits half a minute for
+    // nothing, and then blames the network.
+    if (link && link.slow) {
+      link.close();
+      link = null;
+    }
+    if (leaving) return;
+    if (barred) {
+      // It was let in a moment ago, and has been forgotten on the laptop
+      // since, or "this time only" ran out: ask afresh, on a new line.
+      if (link) link.close();
+      link = null;
+      if (door.barred++ < 2) return retry(undefined, 400);
+      door.barred = 0;
+      setStatus('off');
+      veil(startOf(laptopName()) + ' is not taking requests from this device.', { spin: false, action: ['Ask again', tryAgain] });
+      return;
+    }
+    if (stranded) return farFailure(blocked, answered);
+    // The laptop said it was going: no need to ask the relay whether it is there.
+    if (places.relay && away.word && away.word.t === 'gone') return absent({ word: away.word, opened: true, refused: 0, skew: 0 });
+    veil(away.note || 'Reconnecting');
+    retry();
+  }
+}
+
+function closeAll() {
+  leaving = true;
+  clearTimeout(retryTimer);
+  clearTimeout(lostTimer);
+  if (away.lookout) away.lookout.stop();
+  away.lookout = null;
+  if (session) session.close();
+  if (link) link.close();
+  session = null;
+  link = null;
+  hasPicture = false;
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+}
+
+async function keepAwake() {
+  try {
+    if (!wakeLock && navigator.wakeLock) {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    }
+  } catch (_) {}
+}
+
+function pictureIsBack() {
+  hasPicture = true;
+  if (session && session.state === 'connected' && !paused) unveil();
+}
+
+// The first frame, and every change of size, shows up as a resize.
+$('screen').addEventListener('resize', pictureIsBack);
+
+// A stream that starts again at the size it had makes no 'resize'. Then the
+// next frame to be shown says the picture is back. Where a phone cannot say
+// when one is shown, the picture it still has is uncovered after a moment:
+// a cover left up for good would keep every touch from the laptop.
+function awaitPicture() {
+  const screen = $('screen');
+  const mine = session;
+  const back = () => { if (session === mine && !paused) pictureIsBack(); };
+  if (screen.requestVideoFrameCallback) screen.requestVideoFrameCallback(back);
+  setTimeout(() => { if (screen.videoWidth) back(); }, 1500);
+}
+
+// ------------------------------------------------- lines from the laptop
+
+function onLine(line) {
+  watch.line = performance.now();
+  const body = line.slice(1);
+  switch (line[0]) {
+    case 'p': {
+      if (body === '') break;       // "still here" during a long edit, not a timed echo
+      const trip = performance.now() - Number(body);
+      if (trip >= 0) $('ms').textContent = Math.max(1, Math.round(trip)) + ' ms';
+      break;
+    }
+    case 'c': {
+      const [x, y, visible] = body.split(',').map(Number);
+      pointer.fromLaptop(x, y, visible !== 0);
+      break;
+    }
+    case 'w':
+      $('target').textContent = body;
+      break;
+    case 'x':
+      note(hostName + ' could not take that key.', 4000);
+      break;
+    case '{': {
+      let message;
+      try { message = JSON.parse(line); } catch (_) { break; }
+      if (message.t === 'format') {
+        view.setScreen(message.screen[0], message.screen[1]);
+        // A limit on the frames a second belongs to the size it was found
+        // at: the laptop says so again after this if one holds.
+        Object.assign(info, { encoder: message.encoder, stream: message.stream.join(' × ') + ' at up to ' + message.fps + ' a second', pace: 0 });
+        checkDecoder(message.stream[0], message.stream[1], message.fps, message.codec === 'H265' ? 'H265' : 'H264');
+        showScreens(message.monitors || 1, message.monitor || 0);
+        paused = false;
+        if (hasPicture) unveil();
+        else awaitPicture();
+      } else if (message.t === 'paused') {
+        paused = true;
+        hasPicture = false;
+        veil(message.why, { spin: false });
+      } else if (message.t === 'camera') {
+        onCamera(message);
+      } else if (message.t === 'mic') {
+        onMic(message);
+      } else if (message.t === 'screen') {
+        settings.screen = message.on ? 'on' : 'off';
+        showChoices();
+      } else if (message.t === 'barred') {
+        onBarred(message);
+      } else if (message.t === 'playing') {
+        onPlaying(message);
+      } else if (message.t === 'aim') {
+        info.aim = message.kbps;
+        info.twice = !!message.twice;
+      } else if (message.t === 'hevc' && !message.on) {
+        // The laptop saw that this phone shows nothing of an H.265 picture,
+        // and went back to H.264. Not asked for again.
+        settings.codec = 'h264';
+        store.set('codec', 'h264');
+        showChoices();
+        note('This phone did not show the H.265 picture. Back to H.264.', 6000);
+      } else if (message.t === 'pace') {
+        // The laptop sends fewer frames a second than asked for, as many as
+        // this phone's decoder was seen to keep up with (from 0.8.0).
+        info.pace = message.fps && message.fps < message.of ? message.fps : 0;
+      } else if (message.t === 'refused') {
+        note('The laptop could not take that: ' + message.why, 5000);
+      } else if (message.t === 'text' && message.on) {
+        wantKeyboard();
+      }
+      break;
+    }
+  }
+}
+
+function sendPicture() {
+  send(JSON.stringify({ t: 'video', height: settings.height, fps: settings.fps, mbps: settings.mbps, monitor: settings.monitor }));
+}
+
+// Whether the laptop should say when a tap lands in a place that takes text.
+function sendTyping() {
+  send(JSON.stringify({ t: 'keyboard', auto: settings.autokey === 'on' }));
+}
+
+// ------------------------------------------- a window that cannot be worked
+
+// Windows drops every tap and key Connecta sends while a window that runs
+// as administrator is in front (Task Manager, for one), wherever the tap
+// lands, and does not say so. The laptop tells the phone when such a window
+// arrives. All that can be done from here is to watch it, or to have the
+// window that was in front before put back there.
+function onBarred(message) {
+  $('barred').hidden = !message.on;
+  if (!message.on) return;
+  $('barred-text').textContent = (message.title || 'The window in front') +
+    ' runs as administrator. You can watch it here, but Windows drops every tap and key while it is in front.';
+}
+$('barred-leave').addEventListener('click', () => send(JSON.stringify({ t: 'leave' })));
+
+// ------------------------------------------------------------ keeping watch
+
+// A connection can look alive and be of no use: the control line gone
+// quiet, or frames arriving that this phone cannot turn into a picture.
+// Once a second this looks for both and does what a person would: asks for
+// a fresh picture and, failing that, connects again. It also sends the
+// laptop a line now and then on how the picture is doing, for its log.
+const SILENT_MS = 8000;
+// With the picture still arriving, a quiet control line is a line held up,
+// not a dead one: a lost packet on it is sent again after a wait that
+// doubles each time. Connecting again would cost more than waiting it out.
+const SILENT_WITH_PICTURE_MS = 20000;
+const STUCK_MS = 2500;
+const TELL_EVERY_MS = 15000;
+
+function trouble(what) {
+  if (session) session.send(JSON.stringify({ t: 'trouble', what }));
+}
+
+/** Gives the session up and starts another. `why` reaches the laptop's log on the new one. */
+function again(why, say) {
+  watch.said = why;
+  note(say, 4000);
+  if (session) session.close();
+}
+
+async function keepWatch() {
+  const now = performance.now();
+  const slept = now - watch.tick > 3000;
+  watch.tick = now;
+  const mine = session;
+  fastPanel(!!(mine && mine.state === 'connected' && !document.hidden));
+  if (!mine || mine.state !== 'connected' || document.hidden) {
+    watch.since = 0;
+    return;
+  }
+  if (slept || !watch.since) {
+    // Just connected, or this phone has been asleep: count from here.
+    Object.assign(watch, { since: now, line: now, decoded: -1, received: 0, stuckAt: 0, asked: false, report: null, bytes: 0, media: now });
+    return;
+  }
+  // The laptop answers a ping every two seconds. Silence for this long
+  // means the line is dead, whatever the connection says of itself.
+  const quiet = now - watch.line;
+  if (quiet > SILENT_MS && (now - watch.media > 3000 || quiet > SILENT_WITH_PICTURE_MS)) {
+    again('no word from the laptop for ' + Math.round((now - watch.line) / 1000) + ' s on a connection that looked alive; connected again',
+      'Lost touch with ' + (hostName || 'the laptop') + '. Connecting again.');
+    return;
+  }
+  if (watch.busy) return;
+  watch.busy = true;
+  let report = null;
+  try { report = await mine.pc.getStats(); } catch (_) {}
+  watch.busy = false;
+  if (!report || session !== mine) return;
+  let video = null, pair = null, sound = null, playout = null;
+  report.forEach((s) => {
+    if (s.type === 'inbound-rtp' && s.kind === 'video') video = s;
+    if (s.type === 'inbound-rtp' && s.kind === 'audio') sound = s;
+    if (s.type === 'media-playout') playout = s;
+    if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') pair = s;
+  });
+  if (!video) return;
+  // Something of the picture arrived since the last look: the connection is alive.
+  if ((video.bytesReceived || 0) !== watch.bytes) {
+    watch.bytes = video.bytesReceived || 0;
+    watch.media = now;
+  }
+
+  // Frames that arrive whole and are not shown: the decoder has lost its place.
+  const decoded = video.framesDecoded || 0;
+  const received = video.framesReceived || 0;
+  if (decoded !== watch.decoded) {
+    watch.stuckAt = 0;
+    watch.asked = false;
+  } else if (received > watch.received && !watch.stuckAt) {
+    watch.stuckAt = now;
+    watch.stuckFrom = watch.received;
+  }
+  watch.decoded = decoded;
+  watch.received = received;
+  if (watch.stuckAt && now - watch.stuckAt >= STUCK_MS && received - watch.stuckFrom >= 5) {
+    const what = (received - watch.stuckFrom) + ' frames arrived in ' + ((now - watch.stuckAt) / 1000).toFixed(1) + ' s and none could be shown';
+    if (!watch.asked) {
+      watch.asked = true;
+      watch.stuckAt = now;
+      watch.stuckFrom = received;
+      trouble(what + '; asked for a whole picture');
+      mine.send('{"t":"key"}');
+      play();
+    } else if (now - watch.restarted > 30000) {
+      watch.restarted = now;
+      again(what + ' after a whole picture was asked for; connected again', 'The picture got stuck. Connecting again.');
+      return;
+    }
+  }
+  tell(video, pair, now, sound, playout);
+}
+setInterval(keepWatch, 1000);
+
+// The panel at its highest refresh rate while the laptop's picture is on
+// screen: from 0.7.3 the app can ask Android for it (MainActivity.quick).
+let panelFast = null;
+function fastPanel(on) {
+  if (on === panelFast || !shell || !shell.fast) return;
+  panelFast = on;
+  try { shell.fast(on); } catch (_) {}
+}
+
+// How often the panel refreshes as this page sees it: the time between
+// forty animation frames, at the middle. Measured as a session begins and
+// shortly before each line for the log.
+let panelHz = 0;
+let panelMeasuring = false;
+function measurePanel() {
+  if (panelMeasuring) return;
+  panelMeasuring = true;
+  const times = [];
+  const step = (t) => {
+    times.push(t);
+    if (times.length < 41) return requestAnimationFrame(step);
+    panelMeasuring = false;
+    const gaps = times.slice(1).map((t, i) => t - times[i]).sort((a, b) => a - b);
+    const middle = gaps[gaps.length >> 1];
+    if (middle > 0) panelHz = Math.round(1000 / middle);
+  };
+  requestAnimationFrame(step);
+}
+
+// Whether this phone says it decodes the stream as it is sent smoothly and
+// in its hardware. Its browser names the decoder it uses only while the page
+// films or fills the screen, so this is asked instead, once for each format
+// the laptop sends (from 0.7.3).
+let decoderFit = null;
+function checkDecoder(width, height, fps, codec = 'H264') {
+  const size = (codec === 'H264' ? '' : codec + ' ') + width + 'x' + height + ' at ' + fps;
+  if (decoderFit && decoderFit.size === size) return;
+  const fit = (decoderFit = { size });
+  if (!navigator.mediaCapabilities || !navigator.mediaCapabilities.decodingInfo) return;
+  navigator.mediaCapabilities.decodingInfo({
+    type: 'webrtc', video: { contentType: 'video/' + codec, width, height, bitrate: 8000000, framerate: fps },
+  }).then((answer) => {
+    Object.assign(fit, { supported: !!answer.supported, smooth: !!answer.smooth, efficient: !!answer.powerEfficient });
+  }).catch(() => {});
+}
+
+/** A line for the laptop's log on how the last while went. Numbers only. */
+function tell(video, pair, now, sound, playout) {
+  const seen = {
+    at: now, decoded: video.framesDecoded || 0, bytes: video.bytesReceived || 0, lost: video.packetsLost || 0,
+    nack: video.nackCount || 0, pli: video.pliCount || 0, freezes: video.freezeCount || 0, dropped: video.framesDropped || 0,
+    delay: video.jitterBufferDelay || 0, emitted: video.jitterBufferEmittedCount || 0,
+    // How long the decoder took, from the first packet of a frame to its
+    // last, and from its first packet to decoded; and whole pictures.
+    decoding: video.totalDecodeTime || 0, gathering: video.totalAssemblyTime || 0, gathered: video.framesAssembledFromMultiplePackets || 0,
+    processing: video.totalProcessingDelay || 0, keys: video.keyFramesDecoded || 0, least: video.jitterBufferMinimumDelay || 0,
+    // The sound: how long it is held, what it is held for, and how much of
+    // it was made up for packets that were missing or stretched to fit.
+    sDelay: (sound && sound.jitterBufferDelay) || 0, sTarget: (sound && sound.jitterBufferTargetDelay) || 0,
+    sEmitted: (sound && sound.jitterBufferEmittedCount) || 0, sSamples: (sound && sound.totalSamplesReceived) || 0,
+    sMade: sound ? (sound.concealedSamples || 0) - (sound.silentConcealedSamples || 0) : 0,
+    sStretched: sound ? (sound.insertedSamplesForDeceleration || 0) + (sound.removedSamplesForAcceleration || 0) : 0,
+    sOut: (playout && playout.totalPlayoutDelay) || 0, sOutCount: (playout && playout.totalSamplesCount) || 0,
+  };
+  const last = watch.report;
+  if (!last) {
+    watch.report = seen;
+    panelHz = 0;
+    measurePanel();
+    return;
+  }
+  if (now - last.at < TELL_EVERY_MS) {
+    if (now - last.at >= TELL_EVERY_MS - 2000) measurePanel();
+    return;
+  }
+  watch.report = seen;
+  const since = (name) => seen[name] - last[name];
+  // Nothing moved and nothing went wrong: not worth a line. Nor is a count
+  // that ran backwards, which is the phone starting its counting again.
+  if (since('decoded') < 0 || since('bytes') < 0) return;
+  if (!since('decoded') && !since('lost') && !since('freezes') && !since('pli')) return;
+  const seconds = (now - last.at) / 1000;
+  // Seconds a frame or a sound sample, in ms to a tenth; and a share, in 1000.
+  const per = (total, count) => since(count) > 0 ? Math.round((since(total) / since(count)) * 10000) / 10 : 0;
+  const share = (part, all) => since(all) > 0 ? Math.round((since(part) / since(all)) * 1000) : 0;
+  let panel = '';
+  if (shell && shell.refresh) try { panel = String(shell.refresh() || ''); } catch (_) {}
+  session.send(JSON.stringify({
+    t: 'stats', seconds: Math.round(seconds), frames: since('decoded'),
+    size: [video.frameWidth || 0, video.frameHeight || 0],
+    kbps: Math.round((since('bytes') * 8) / 1000 / seconds),
+    wait: since('emitted') > 0 ? Math.round((since('delay') / since('emitted')) * 1000) : 0,
+    lost: since('lost'), nack: since('nack'), pli: since('pli'), freezes: since('freezes'), dropped: since('dropped'),
+    rtt: pair && pair.currentRoundTripTime != null ? Math.round(pair.currentRoundTripTime * 1000) : -1,
+    held: watch.hold,
+    // How long frames were held up on the way: as a rule, and at worst.
+    ...gauge.summary(),
+    // The phone's decoder and panel, and its sound (from 0.7.3). A figure
+    // the browser does not give is left out.
+    dec: per('decoding', 'decoded'), proc: per('processing', 'decoded'), asm: per('gathering', 'gathered'),
+    least: per('least', 'emitted'), kd: since('keys'),
+    impl: video.decoderImplementation ? String(video.decoderImplementation).slice(0, 80) : undefined,
+    pe: video.powerEfficientDecoder,
+    fit: decoderFit && decoderFit.supported != null ? decoderFit : undefined,
+    hz: panelHz || undefined, panel,
+    sound: since('sEmitted') > 0 ? {
+      wait: per('sDelay', 'sEmitted'), aim: per('sTarget', 'sEmitted'), made: share('sMade', 'sSamples'),
+      stretched: share('sStretched', 'sSamples'), out: per('sOut', 'sOutCount'),
+    } : undefined,
+  }));
+}
+
+// ------------------------------------------------- camera and microphone
+
+// This phone's camera and microphone, standing in for the laptop's. A page
+// may only use them where the browser counts it as secure: in the app, not
+// on the page the laptop serves over plain HTTP.
+//
+// Choosing one in the settings does not switch it on. It tells the laptop it
+// is on offer. The laptop says when a program there starts using it (a call
+// begins in Discord, say) and again when it stops, and only between those
+// two is anything recorded.
+const mediaAllowed = !!(window.isSecureContext && navigator.mediaDevices);
+$('camera-offer').hidden = !mediaAllowed;
+let cameraStream = null;
+let cameraWanted = false;
+let micStream = null;
+let micWanted = false;
+let micCable = '';
+
+// The app asks Android for the permission before anything needs it, so the
+// question comes while the settings are open and not in the middle of a call.
+const awaited = {};
+function allow(kind) {
+  if (!shell || !shell.allow) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    awaited[kind] = resolve;
+    try { shell.allow(kind); } catch (_) { resolve(true); }
+  });
+}
+window.connectaAllowed = (kind, granted) => {
+  const answer = awaited[kind];
+  delete awaited[kind];
+  if (answer) answer(!!granted);
+};
+
+function forget(name) {
+  settings[name] = 'off';
+  store.set(name, 'off');
+  showChoices();
+}
+
+/** Tells the laptop whether this phone's camera is on offer. */
+async function offerCamera() {
+  if (!mediaAllowed) return;
+  if (settings.camera === 'off') {
+    stopCamera();
+    send(JSON.stringify({ t: 'camera', arm: false }));
+    return showHelp();
+  }
+  if (!(await allow('camera'))) {
+    note('Connecta needs permission to use the camera.', 4000);
+    return forget('camera');
+  }
+  send(JSON.stringify({ t: 'camera', arm: true }));
+  // Front changed to back, or back to front, while it is on.
+  if (cameraStream) startCamera();
+  showHelp();
+}
+
+function onCamera(message) {
+  if ('offered' in message && message.armed && !message.offered) {
+    note('This build of Connecta on the laptop cannot offer a camera to its programs.', 5000);
+    return forget('camera');
+  }
+  if ('want' in message) {
+    cameraWanted = !!message.want;
+    if (cameraWanted && settings.camera !== 'off') startCamera();
+    else stopCamera();
+  }
+  if ('fps' in message) cameraSeen = message;
+  showHelp();
+}
+let cameraSeen = null;
+
+function stopCamera() {
+  if (cameraStream) for (const track of cameraStream.getTracks()) track.stop();
+  const was = cameraStream;
+  cameraStream = null;
+  cameraSeen = null;
+  $('selfie').srcObject = null;
+  $('selfie').hidden = true;
+  if (was && session) session.setCamera(null).catch(() => {});
+}
+
+async function startCamera() {
+  if (!session || session.state !== 'connected') return;
+  if (cameraStream) for (const track of cameraStream.getTracks()) track.stop();
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: settings.camera, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
+      audio: false,
+    });
+  } catch (_) {
+    note('Connecta needs permission to use the camera.', 4000);
+    return forget('camera');
+  }
+  // The program on the laptop may have let go while the camera was starting.
+  if (!cameraWanted || settings.camera === 'off' || !session) {
+    for (const track of stream.getTracks()) track.stop();
+    return;
+  }
+  cameraStream = stream;
+  if (!(await session.setCamera(stream).catch(() => false))) {
+    note('This phone cannot send video in a form the laptop understands.', 5000);
+    stopCamera();
+    return forget('camera');
+  }
+  $('selfie').srcObject = stream;
+  $('selfie').hidden = false;
+  $('selfie').play().catch(() => {});
+  showHelp();
+}
+
+/** Tells the laptop whether this phone's microphone is on offer. */
+async function offerMic() {
+  if (!mediaAllowed) return;
+  if (settings.mic === 'off') {
+    stopMic();
+    send(JSON.stringify({ t: 'mic', arm: false }));
+    return showHelp();
+  }
+  if (!(await allow('microphone'))) {
+    note('Connecta needs permission to use the microphone.', 4000);
+    return forget('mic');
+  }
+  send(JSON.stringify({ t: 'mic', arm: true }));
+  showHelp();
+}
+
+function onMic(message) {
+  if ('cable' in message && message.armed) {
+    if (!message.cable) {
+      // The laptop has nothing to play a voice into. Say what it takes, in the settings.
+      micCable = '';
+      micMissing = true;
+      return forget('mic');
+    }
+    micCable = message.cable;
+    micMissing = false;
+    // Someone who talks through the phone wants to hear the answer there too.
+    if (settings.sound !== 'on') {
+      settings.sound = 'on';
+      store.set('sound', 'on');
+      sendSound();
+      note('The laptop\'s sound now plays on this phone too, so you can hear who you are talking to.', 5000);
+    }
+  }
+  if ('want' in message) {
+    micWanted = !!message.want;
+    if (micWanted && settings.mic !== 'off') startMic();
+    else stopMic();
+  }
+  showHelp();
+}
+let micMissing = false;
+
+function stopMic() {
+  if (micStream) for (const track of micStream.getTracks()) track.stop();
+  const was = micStream;
+  micStream = null;
+  if (was && session) session.setMic(null).catch(() => {});
+}
+
+async function startMic() {
+  if (!session || session.state !== 'connected' || micStream) return;
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      // The phone takes its own loudspeaker out of what the microphone hears.
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      video: false,
+    });
+  } catch (_) {
+    note('Connecta needs permission to use the microphone.', 4000);
+    return forget('mic');
+  }
+  if (!micWanted || settings.mic === 'off' || !session) {
+    for (const track of stream.getTracks()) track.stop();
+    return;
+  }
+  micStream = stream;
+  await session.setMic(stream).catch(() => {});
+  showHelp();
+}
+
+/** What the settings say under the camera and the microphone. */
+function showHelp() {
+  const laptop = hostName || 'the laptop';
+  $('camera-help').textContent = settings.camera === 'off'
+    ? 'Off. Programs on ' + laptop + ' use its own camera.'
+    : cameraStream
+      ? 'On now: a program on ' + laptop + ' is using it' +
+        (cameraSeen && cameraSeen.fps ? ', ' + cameraSeen.width + ' × ' + cameraSeen.height + ' at ' + cameraSeen.fps + ' a second.' : '.')
+      : 'Ready, and off. In Discord, in a browser (Messenger, Meet, Zoom) or another program on ' + laptop +
+        ', choose the camera called Connecta Phone Camera. This phone\'s camera comes on when that program starts using it and goes off when it stops. ' +
+        'Windows\' own Camera app does not list it: that app only shows cameras built into Windows.';
+  $('mic-help').textContent = micMissing
+    ? laptop + ' has nowhere to play your voice into. Windows only takes a microphone from a driver, and Connecta has none of its own. ' +
+      'Install the free VB-CABLE driver on ' + laptop + ' (vb-audio.com/Cable), then switch this on again.'
+    : settings.mic === 'off'
+      ? 'Off. Programs on ' + laptop + ' use its own microphone.'
+      : micStream
+        ? 'On now: a program on ' + laptop + ' is listening.'
+        : 'Ready, and off. In the program on ' + laptop + ', choose the microphone called ' + (micCable || 'CABLE Output') +
+          '. This phone\'s microphone comes on while that program is listening.';
+  $('sound-help').textContent = settings.sound === 'on'
+    ? laptop + '\'s own speakers are muted while its sound plays here. They come back on when you switch this off or disconnect.'
+    : 'Switch it on to hear ' + laptop + ' here. Its own speakers are muted for as long.';
+  $('screen-help').textContent = settings.screen === 'off'
+    ? laptop + ' shows black, with its backlight turned down, and stays black when you leave this app or lose the connection. ' +
+      'It comes back when you switch it on here, or when Esc is pressed three times on its own keyboard.'
+    : 'Switch it off and ' + laptop + ' shows black to anyone near it, while you still see it here. It stays black until you switch it on again, ' +
+      'here or with Esc three times on its keyboard. Windows\' own pop-ups, such as the Start menu, can still show faintly.';
+}
+
+// ------------------------------------------------------- a video is playing
+
+// The laptop says when a video is playing on its screen. Then an even
+// picture matters more than a quick one, so a little of the stream is kept
+// in hand, sound and picture alike, instead of showing each frame on arrival.
+let toldAboutSound = false;
+function onPlaying(message) {
+  watch.hold = !!message.on;
+  if (session) session.hold(message.on ? Number(message.hold) || 100 : 0);
+  if (message.on && settings.sound !== 'on' && !toldAboutSound) {
+    toldAboutSound = true;
+    note('A video is playing. To hear it here, set Sound to "Plays on this phone" in the settings.', 6000);
+  }
+}
+
+// A laptop with a second monitor attached offers the choice between them.
+function showScreens(count, current) {
+  const group = document.querySelector('[data-setting="monitor"]');
+  $('screens').hidden = count < 2;
+  settings.monitor = current;
+  if (group.children.length !== count) {
+    group.replaceChildren(...Array.from({ length: count }, (_, n) => {
+      const option = document.createElement('button');
+      option.type = 'button';
+      option.setAttribute('role', 'radio');
+      option.dataset.value = String(n);
+      option.textContent = n === 0 ? 'Main' : count === 2 ? 'Second' : String(n + 1);
+      return option;
+    }));
+  }
+  showChoices();
+}
+
+function sendSound() {
+  send(JSON.stringify({ t: 'sound', on: settings.sound === 'on' }));
+  play();
+}
+
+// A browser only lets a page make sound after the person has touched it.
+// If it refuses, play silently now and try again on the next touch.
+function play() {
+  const screen = $('screen');
+  screen.muted = settings.sound !== 'on';
+  screen.play().catch(() => {
+    screen.muted = true;
+    screen.play().catch(() => {});
+    if (settings.sound === 'on') window.addEventListener('pointerdown', play, { once: true });
+  });
+}
+
+setInterval(() => {
+  if (session && session.state === 'connected' && !document.hidden) session.send('p' + performance.now());
+}, 2000);
+
+// --------------------------------------------------------------- gestures
+
+function ring(x, y, alt) {
+  if (calm) return;
+  const mark = document.createElement('i');
+  mark.className = alt ? 'ring alt' : 'ring';
+  mark.style.left = x + 'px';
+  mark.style.top = y + 'px';
+  $('rings').append(mark);
+  mark.animate(
+    [{ opacity: 0.9, transform: 'scale(0.4)' }, { opacity: 0, transform: 'scale(1)' }],
+    { duration: 380, easing: 'ease-out' },
+  );
+  setTimeout(() => mark.remove(), 420);
+  if (alt) try { navigator.vibrate && navigator.vibrate(8); } catch (_) {}
+}
+
+const asPad = pointer.asTrackpad(ring);
+const asTouch = pointer.asTouch(ring);
+
+// The trackpad under the screen.
+new Gestures($('pad'), {
+  ...asPad,
+  drag: (...args) => { $('pad').classList.add('used'); asPad.drag(...args); },
+  tap: (...args) => { $('pad').classList.add('used'); asPad.tap(...args); },
+});
+
+// The picture of the screen. Upright, a touch acts where it lands. On its
+// side there is no trackpad, so the picture can be one.
+const onScreen = () => (sideways.matches && settings.mode === 'pad' ? asPad : asTouch);
+const forward = (name) => (...args) => {
+  wake();
+  return onScreen()[name](...args);
+};
+new Gestures($('viewport'), Object.fromEntries(
+  ['drag', 'tap', 'hold', 'grab', 'release', 'slide', 'pinch'].map((name) => [name, forward(name)]),
+));
+
+for (const surface of [$('pad'), $('viewport')]) {
+  // Keep a touch from taking focus, which would close the phone keyboard.
+  surface.addEventListener('touchstart', (e) => { if (!e.target.closest('button')) e.preventDefault(); }, { passive: false });
+  surface.addEventListener('mousedown', (e) => { if (!e.target.closest('button')) e.preventDefault(); });
+}
+
+function setMode(mode) {
+  settings.mode = mode;
+  document.body.dataset.mode = mode;
+  store.set('mode', mode);
+}
+setMode(settings.mode === 'touch' ? 'touch' : 'pad');
+
+// The floating tools fade when left alone.
+let idleTimer = 0;
+function wake() {
+  $('float').classList.remove('idle');
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => $('float').classList.add('idle'), 3500);
+}
+$('float').addEventListener('pointerdown', wake);
+wake();
+
+// ------------------------------------------------------------------- keys
+
+const fkeys = $('fkeys');
+for (let n = 1; n <= 12; n++) {
+  const key = document.createElement('button');
+  key.type = 'button';
+  key.className = 'key';
+  key.dataset.key = 'f' + n;
+  key.dataset.moves = '';
+  key.textContent = 'F' + n;
+  fkeys.append(key);
+}
+
+const text = $('text');
+
+// The app's own helpers. A browser has none.
+const shell = window.ConnectaShell || null;
+const keyboard = { up: false, seen: false, openedAt: 0, timer: 0 };
+
+/** Shows the text box and brings up the phone keyboard for it. */
+function openKeyboard() {
+  keyboard.openedAt = performance.now();
+  // The box is only laid out while typing, and only a laid-out box takes focus.
+  document.body.dataset.typing = '';
+  text.focus({ preventScroll: true });
+  // In the app, ask Android as well. The page asking is not always enough.
+  if (shell) try { shell.showKeyboard(); } catch (_) {}
+  // Do not stay in a typing layout with nothing to type into.
+  setTimeout(() => { if (document.activeElement !== text) delete document.body.dataset.typing; }, 500);
+}
+
+function closeKeyboard() {
+  text.blur();
+}
+
+/** The keyboard came up or went away, as far as that can be told. */
+function keyboardIs(up) {
+  const was = keyboard.up;
+  keyboard.up = up;
+  keyboard.seen = keyboard.seen || up;
+  // Android leaves the text box selected when the keyboard is put away with
+  // the back gesture. Typing is over all the same.
+  if (was && !up && document.activeElement === text && performance.now() - keyboard.openedAt > 700) closeKeyboard();
+}
+
+// The app says outright when the keyboard comes and goes.
+window.connectaKeyboard = (up) => {
+  clearTimeout(keyboard.timer);
+  // Changing from one keyboard to another hides the first before the next
+  // shows. Wait a moment before believing it has gone.
+  keyboard.timer = setTimeout(() => keyboardIs(!!up), up ? 0 : 250);
+};
+
+/** The laptop says the last tap or key landed in a place that takes text. */
+function wantKeyboard() {
+  if (settings.autokey !== 'on' || document.hidden) return;
+  if ([...document.querySelectorAll('.sheet')].some((sheet) => !sheet.hidden)) return;
+  if (document.activeElement !== text) openKeyboard();
+  else if (keyboard.seen && !keyboard.up) {
+    text.blur();
+    openKeyboard();
+  }
+}
+
+const actions = {
+  tab: () => keys.tab(),
+  back: () => keys.backspace(),
+  enter: () => keys.enter(),
+  keyboard: () => {
+    if (document.activeElement !== text) return openKeyboard();
+    // The box is selected but the keyboard was put away: bring it back.
+    if (keyboard.seen && !keyboard.up) {
+      text.blur();
+      return openKeyboard();
+    }
+    closeKeyboard();
+  },
+  hide: () => closeKeyboard(),
+  more: () => openSheet('more'),
+  menu: () => openSheet('menu'),
+  share: () => openSheet('share'),
+  fit: () => view.toggleFit(),
+  mode: () => {
+    setMode(settings.mode === 'pad' ? 'touch' : 'pad');
+    note(settings.mode === 'pad'
+      ? 'Trackpad: slide anywhere to move the pointer, tap to click.'
+      : 'Touch: tap the spot you want to click. Slide to move the picture.', 2600);
+  },
+};
+bindKeys($('stage'), keys, actions);
+
+keys.onmods = () => {
+  for (const button of document.querySelectorAll('.key.mod')) {
+    const state = keys.mods.get(button.dataset.mod);
+    button.setAttribute('aria-pressed', String(!!state));
+    button.toggleAttribute('data-lock', state === 'lock');
+  }
+};
+
+text.addEventListener('focus', () => { document.body.dataset.typing = ''; });
+text.addEventListener('blur', () => { delete document.body.dataset.typing; });
+
+// ----------------------------------------------------------------- sheets
+
+function openSheet(id) {
+  const sheet = $(id);
+  sheet.hidden = false;
+  if (id === 'menu') {
+    offerApp();
+    showFacts();
+  }
+  if (id === 'share') showShare();
+}
+
+for (const sheet of document.querySelectorAll('.sheet')) {
+  // A touch outside the panel closes it.
+  sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.hidden = true; });
+  for (const key of sheet.querySelectorAll('.key[data-key]')) {
+    // These sit in a list that scrolls, so they act on a finished tap.
+    key.addEventListener('mousedown', (e) => e.preventDefault());
+    key.addEventListener('click', () => {
+      keys.press(key.dataset.key, 'moves' in key.dataset);
+      try { navigator.vibrate && navigator.vibrate(8); } catch (_) {}
+    });
+  }
+}
+
+const HELP = {
+  soft: () => 'Your text stays in one piece on ' + (hostName || 'the laptop') + ', and nothing is sent by accident. The Enter key above the keyboard presses Enter.',
+  enter: () => 'Every new line presses Enter on ' + (hostName || 'the laptop') + '. In a chat that sends the message.',
+};
+
+function showChoices() {
+  for (const group of document.querySelectorAll('.choice[data-setting]')) {
+    const current = String(settings[group.dataset.setting]);
+    for (const option of group.children) option.setAttribute('aria-checked', String(option.dataset.value === current));
+  }
+  $('newline-help').textContent = HELP[settings.newline === 'enter' ? 'enter' : 'soft']();
+  showHelp();
+  $('picture-help').textContent = 'While the screen holds still, the picture sharpens until it matches the laptop. While it moves, it uses what the connection carries, up to the data limit. Lower these if it stutters on a slow network.';
+}
+
+for (const group of document.querySelectorAll('.choice[data-setting]')) {
+  group.addEventListener('click', (e) => {
+    const option = e.target.closest('button[data-value]');
+    if (!option) return;
+    const name = group.dataset.setting;
+    const words = ['newline', 'sound', 'camera', 'mic', 'screen', 'autokey', 'clip', 'codec'].includes(name);
+    settings[name] = words ? option.dataset.value : Number(option.dataset.value);
+    if (name !== 'screen') store.set(name, String(settings[name]));
+    if (name === 'newline') keys.soft = settings.newline !== 'enter';
+    else if (name === 'sound') sendSound();
+    else if (name === 'autokey') sendTyping();
+    else if (name === 'clip') share.setSync(clipsShared());
+    else if (name === 'camera') offerCamera();
+    else if (name === 'mic') {
+      micMissing = false;
+      offerMic();
+    } else if (name === 'screen') send(JSON.stringify({ t: 'screen', on: settings.screen === 'on' }));
+    else if (name === 'codec') {
+      // Which formats a connection may use is settled as it is made:
+      // make it again.
+      if (session && session.state === 'connected' && session.hevc !== (hevcOffered && settings.codec === 'h265')) {
+        $('menu').hidden = true;
+        again('', 'Connecting again for the new picture format.');
+      }
+    } else sendPicture();
+    showChoices();
+  });
+}
+showChoices();
+
+// What the connection is doing, while the menu is open.
+let before = null;
+async function showFacts() {
+  const facts = $('facts');
+  const rows = [['Laptop', hostName || 'not connected']];
+  if (session && session.pc) {
+    const report = await session.pc.getStats();
+    let video = null, pair = null;
+    report.forEach((s) => {
+      if (s.type === 'inbound-rtp' && s.kind === 'video') video = s;
+      if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') pair = s;
+    });
+    if (video) {
+      const now = { t: video.timestamp, bytes: video.bytesReceived, frames: video.framesDecoded };
+      if (before && now.t > before.t) {
+        const seconds = (now.t - before.t) / 1000;
+        rows.push(['Picture', $('screen').videoWidth + ' × ' + $('screen').videoHeight + ', ' +
+          Math.round((now.frames - before.frames) / seconds) + ' a second']);
+        rows.push(['Data', (((now.bytes - before.bytes) * 8) / seconds / 1e6).toFixed(1) + ' Mbit/s']);
+      }
+      before = now;
+      rows.push(['Lost packets', String(video.packetsLost || 0)]);
+      if (info.aim) rows.push(['Laptop sends up to', (info.aim / 1000).toFixed(1) + ' Mbit/s' + (info.twice ? ', every packet twice' : '')]);
+      if (info.pace) rows.push(['Pictures a second', 'at most ' + info.pace + ', as many as this phone keeps up with at this size']);
+      if (gauge.lately.at) rows.push(['Held up on the way', gauge.lately.late + ' ms, ' + gauge.lately.most + ' ms at worst']);
+    }
+    if (pair) {
+      const remote = report.get(pair.remoteCandidateId);
+      const local = report.get(pair.localCandidateId);
+      const relayed = [remote, local].some((c) => c && c.candidateType === 'relay');
+      const direct = [remote, local].every((c) => c && (c.candidateType === 'host' || c.candidateType === 'prflx'));
+      rows.push(['Route', relayed ? 'through a relay' : direct ? 'same network, direct' : 'across the internet, direct']);
+      if (pair.currentRoundTripTime != null) rows.push(['Round trip', Math.round(pair.currentRoundTripTime * 1000) + ' ms']);
+    }
+    if (info.encoder) rows.push(['Encoder', info.encoder]);
+  }
+  facts.replaceChildren(...rows.flatMap(([name, value]) => {
+    const dt = document.createElement('dt');
+    const dd = document.createElement('dd');
+    dt.textContent = name;
+    dd.textContent = value;
+    return [dt, dd];
+  }));
+}
+setInterval(() => { if (!$('menu').hidden) showFacts(); }, 1000);
+
+$('leave').addEventListener('click', () => {
+  $('menu').hidden = true;
+  closeAll();
+  setStatus('off');
+  veil('Disconnected from ' + (hostName || 'the laptop') + '.', { spin: false, action: ['Connect', () => { attempt = 0; connect(); }] });
+});
+
+$('forget').addEventListener('click', () => {
+  $('menu').hidden = true;
+  unpair('');
+});
+
+// ---------------------------------------------------------------- pairing
+
+// What a QR code or a pasted link says: the pairing code, and the laptop's
+// address when the link carries one.
+function readPairing(text) {
+  const found = readCode(text);
+  if (!found) return null;
+  let lan = '';
+  let relay = '';
+  try {
+    const link = new URL(String(text).trim());
+    if (link.protocol === 'http:') lan = link.host;
+    // The link for any network is the page's own address on the internet,
+    // not the laptop's: the laptop is found on the relay, the usual one
+    // unless the link names another.
+    else if (link.protocol === 'https:') relay = link.searchParams.get('relay') || DEFAULT_RELAY;
+  } catch (_) {}
+  return { code: found, lan, relay };
+}
+
+function pairWith(pairing) {
+  code = pairing.code;
+  store.set('code', code);
+  if (pairing.lan) {
+    places.lan = pairing.lan;
+    store.set('lan', pairing.lan);
+  }
+  if (pairing.relay) {
+    places.relay = pairing.relay;
+    store.set('relay', pairing.relay);
+  }
+  attempt = 0;
+  // What was being waited for belonged to the pairing before this one.
+  if (away.lookout) away.lookout.stop();
+  Object.assign(away, { tries: 0, note: '', word: null, lookout: null });
+  connect();
+}
+
+$('pair-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const typed = readPairing($('pair-code').value);
+  if (!typed) {
+    $('pair-error').hidden = false;
+    $('pair-error').textContent = 'A pairing code is 16 letters and digits. Check it against the link under the QR code.';
+    return;
+  }
+  pairWith(typed);
+});
+
+// Where the page may use the camera (in the app, or on a secure site), it
+// reads the QR code itself.
+let scanning = null;
+if (window.isSecureContext && 'BarcodeDetector' in window && navigator.mediaDevices) {
+  $('pair-scan').hidden = false;
+  $('pair-step').textContent = 'Scan the QR code in its window.';
+}
+
+function stopScan() {
+  if (!scanning) return;
+  for (const track of scanning.getTracks()) track.stop();
+  scanning = null;
+  $('scan-camera').srcObject = null;
+  $('finder').hidden = true;
+  $('scan-start').hidden = false;
+}
+
+$('scan-stop').addEventListener('click', stopScan);
+$('scan-start').addEventListener('click', async () => {
+  $('pair-error').hidden = true;
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+  } catch (_) {
+    $('pair-error').hidden = false;
+    $('pair-error').textContent = 'Connecta needs the camera to read the QR code. Allow it, or type the code below.';
+    return;
+  }
+  scanning = stream;
+  $('scan-camera').srcObject = stream;
+  $('finder').hidden = false;
+  $('scan-start').hidden = true;
+  await $('scan-camera').play().catch(() => {});
+  const detector = new BarcodeDetector({ formats: ['qr_code'] });
+  while (scanning === stream) {
+    const seen = await detector.detect($('scan-camera')).catch(() => []);
+    const pairing = seen.map((one) => readPairing(one.rawValue)).find(Boolean);
+    if (pairing) {
+      stopScan();
+      try { navigator.vibrate && navigator.vibrate(20); } catch (_) {}
+      pairWith(pairing);
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 160));
+  }
+});
+
+// In a phone's browser, offer the app: a file to install, and a link that
+// opens it with this pairing already in it.
+function offerApp() {
+  // The laptop hands the app over itself, so only while it is in direct reach.
+  const within = !!(link && link.apk && !link.slow);
+  const offer = within && /Android/.test(navigator.userAgent) && !appVersion;
+  $('app-offer').hidden = !offer;
+  if (offer) {
+    $('app-open').href = 'intent://pair?h=' + encodeURIComponent(places.lan || location.host) + '&c=' + code +
+      '#Intent;scheme=connecta;package=app.connecta;end';
+  }
+  // Inside the app: the laptop may carry a newer one than this.
+  const newer = within && !!appVersion && !!link.app && older(appVersion, link.app);
+  $('app-update').hidden = !newer;
+  if (newer) {
+    $('app-update-get').href = 'http://' + (places.lan || location.host) + '/connecta.apk';
+    $('app-update-help').textContent = 'This app is version ' + appVersion + '. ' + (hostName || 'The laptop') +
+      ' has version ' + link.app + '. It downloads in the browser; open it there to install over this one.';
+    if (!toldUpdate) {
+      toldUpdate = true;
+      note('A newer version of this app is ready. Open the settings to update.', 6000);
+    }
+  }
+}
+
+// ------------------------------------------------- passing things across
+
+// Files and text go between the two inside the session (share.js). Sending
+// is one tap: a file picker, or whatever this phone has copied. Taking is
+// one tap too: what was copied on the laptop, a file in Explorer or a line
+// of text, is on offer here the moment it is copied. In the app the two
+// clipboards can simply be one, so that copying on either is enough.
+
+const UP = '<path d="M12 19V6m0 0-5 5m5-5 5 5"/>';
+const DOWN = '<path d="M12 5v13m0 0-5-5m5 5 5-5"/>';
+const DONE = '<path d="M5 12.5l4.5 4.5L19 7.5"/>';
+const FAILED = '<path d="M6 6l12 12M18 6 6 18"/>';
+
+/** Whether copied text crosses by itself. Only the app can put text on the phone's clipboard unasked. */
+function clipsShared() {
+  return settings.clip === 'on' && !!(shell && shell.copy);
+}
+
+const share = new Share({ shell, late: () => (gauge.lately.at ? gauge.lately.late : 0) });
+share.setSync(clipsShared());
+
+// What the bar over the picture says when nothing is moving: a file that
+// arrived, text that crossed, something that failed. { text, action, until }
+let passSays = null;
+// The offer the bar has already shown, so it is not put up twice, and the
+// offer as it last stood, to tell when a new one comes.
+let offerShown = '';
+let offerLast = '';
+// Text this phone was asked for by a tap, as against text that crossed by itself.
+let askedForText = false;
+// The last text that came from the laptop, and how recent the phone's own
+// clipboard was when last sent: neither is sent back as if it were new.
+let fromLaptop = '';
+let clipSeen = Number(store.get('clipSeen', '0'));
+let clipWaiting = '';
+
+function passSay(text, action = null, ms = 7000) {
+  passSays = { text, action, until: performance.now() + ms };
+  showShare();
+  setTimeout(showShare, ms + 50);
+}
+
+function shortName(name) {
+  const last = String(name).split('/').pop();
+  return last.length > 28 ? last.slice(0, 16) + '…' + last.slice(-9) : last;
+}
+
+function offerWords(offer) {
+  if (offer.files) {
+    const { count, bytes, names } = offer.files;
+    return (count === 1 ? shortName(names[0] || 'A file') : count + ' files') + ', ' + human(bytes);
+  }
+  return '“' + offer.text.start.replace(/\s+/g, ' ').trim() + (offer.text.chars > offer.text.start.length ? '…' : '') + '”';
+}
+
+function takeOffer() {
+  if (!share.offer) return;
+  askedForText = !!share.offer.text;
+  offerShown = JSON.stringify(share.offer);
+  if (!share.fetch()) note('Not connected to ' + (hostName || 'the laptop') + ' right now.', 3000);
+  showShare();
+}
+
+function showShare() {
+  const now = performance.now();
+  const laptop = hostName || 'the laptop';
+  const progress = share.progress;
+  const offer = share.offer;
+  for (const dot of document.querySelectorAll('.share-dot')) dot.hidden = !(progress || offer);
+  // Something newly copied on the laptop is newer news than whatever the bar was saying.
+  const offerNow = offer ? JSON.stringify(offer) : '';
+  if (offerNow && offerNow !== offerLast) passSays = null;
+  offerLast = offerNow;
+
+  // The bar over the picture: what is moving, else what just happened, else what is on offer.
+  let text = '', action = null, fill = 0;
+  if (progress) {
+    const one = share.items.find((item) => item.state === 'moving' || item.state === 'sent' || item.state === 'waiting');
+    const what = progress.count === 1 && one ? shortName(one.name) : progress.count + ' files';
+    const way = progress.up && progress.down ? 'Moving ' : progress.up ? 'Sending ' : 'Receiving ';
+    text = share.ready || !progress.up ? way + what + ' · ' + Math.floor(progress.share * 100) + ' %' : what + ' will go as soon as ' + laptop + ' is reached';
+    fill = progress.share;
+    action = ['Details', () => openSheet('share')];
+  } else if (passSays && now < passSays.until) {
+    ({ text, action } = passSays);
+  } else if (offer && JSON.stringify(offer) !== offerShown && !(offer.text && clipsShared())) {
+    text = 'Copied on ' + laptop + ': ' + offerWords(offer);
+    action = [offer.files ? 'Save here' : 'Copy here', takeOffer];
+  }
+  $('pass').hidden = !text;
+  $('pass-text').textContent = text;
+  $('pass-fill').style.transform = 'scaleX(' + fill + ')';
+  $('pass-action').hidden = !action;
+  if (action) {
+    $('pass-action').textContent = action[0];
+    $('pass-action').onclick = action[1];
+  }
+
+  if ($('share').hidden) return;
+  $('share-to').textContent = 'Send to ' + laptop;
+  $('share-from').textContent = 'Copied on ' + laptop;
+  $('share-help').textContent = 'Files land in Downloads on ' + laptop + ', in a folder called Connecta. Text goes onto its clipboard, ready to paste there.';
+  $('share-clip').hidden = !(shell && shell.clip);
+  $('share-files').parentElement.classList.toggle('two', !$('share-clip').hidden);
+  const words = $('offer-text');
+  words.classList.toggle('empty', !offer);
+  if (!offer) {
+    words.textContent = share.ready
+      ? 'Copy a file in Explorer or some text on ' + laptop + ', and it is offered here.'
+      : 'Not connected to ' + laptop + ' right now.';
+  } else {
+    words.textContent = offerWords(offer) + (offer.text && clipsShared() ? ' — ready to paste on this phone too' : '');
+  }
+  $('offer-take').hidden = !offer || !!(offer.text && clipsShared());
+  $('offer-take').textContent = offer && offer.files ? 'Save here' : 'Copy here';
+  $('clip-setting').hidden = !(shell && shell.copy);
+  $('clip-help').textContent = settings.clip === 'on'
+    ? 'Copy on one, paste on the other. Text only, and nothing a password manager marks as private on ' + laptop + '.'
+    : 'Text crosses only when you send it or take it here.';
+  showMoves();
+}
+
+const moveRows = new Map();
+function showMoves() {
+  const list = $('moves');
+  const items = share.items.slice(0, 40);
+  $('moves-title').hidden = !items.length;
+  const live = new Set(items.map((item) => item.key));
+  for (const [key, row] of moveRows) if (!live.has(key)) { row.remove(); moveRows.delete(key); }
+  items.forEach((item, n) => {
+    let row = moveRows.get(item.key);
+    if (!row) {
+      row = document.createElement('li');
+      row.className = 'move';
+      row.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"></svg><b dir="auto"></b><span></span><button type="button"></button><i class="sofar"></i>';
+      row.querySelector('button').addEventListener('click', () => {
+        if (item.state === 'done') share.show(item);
+        else share.cancel(item);
+      });
+      moveRows.set(item.key, row);
+    }
+    if (list.children[n] !== row) list.insertBefore(row, list.children[n] || null);
+    const moving = item.state === 'moving';
+    const state = item.state === 'done' ? 'done' : item.state === 'failed' ? 'failed' : 'going';
+    if (row.dataset.state !== state || row.dataset.up !== String(item.up)) {
+      row.dataset.state = state;
+      row.dataset.up = String(item.up);
+      row.querySelector('svg').innerHTML = state === 'done' ? DONE : state === 'failed' ? FAILED : item.up ? UP : DOWN;
+    }
+    row.querySelector('b').textContent = item.name;
+    const seconds = moving ? Math.max(0.3, (performance.now() - item.began) / 1000) : 0;
+    row.querySelector('span').textContent =
+      item.state === 'waiting' ? (item.up ? 'Waiting to go' : 'Coming') + (item.size ? ' · ' + human(item.size) : '')
+        : moving ? human(item.done) + ' of ' + human(item.size) + ' · ' + human(item.done / seconds) + ' a second'
+          : item.state === 'sent' ? 'All sent. The laptop is saving it.'
+            : item.note || human(item.size);
+    row.querySelector('.sofar').style.transform = 'scaleX(' + (moving || item.state === 'sent' ? (item.size ? Math.min(1, item.done / item.size) : 0) : 0) + ')';
+    const button = row.querySelector('button');
+    const label = item.state === 'done' ? (item.up ? 'Show there' : item.url ? 'Save' : shell && shell.openSaved ? 'Open' : '')
+      : item.state === 'waiting' || moving ? 'Stop' : '';
+    button.hidden = !label;
+    button.textContent = label;
+  });
+}
+
+share.addEventListener('change', showShare);
+share.addEventListener('said', (e) => note(e.detail, 5000));
+// Several files that go together get one line between them when the last is through.
+const landed = { here: [], there: [] };
+function sayLanded(where, item) {
+  landed[where].push(item);
+  if (share.progress) return;
+  const items = landed[where].splice(0);
+  landed[where === 'here' ? 'there' : 'here'].length = 0;
+  const what = items.length === 1 ? shortName(item.name) + ' is' : items.length + ' files are';
+  if (where === 'here') {
+    const open = items.length > 1 ? ['Show', () => openSheet('share')]
+      : item.url ? ['Save', () => share.show(item)] : shell && shell.openSaved ? ['Open', () => share.show(item)] : null;
+    passSay(what + ' on this phone, in Downloads.', open);
+  } else {
+    passSay(what + ' on ' + (hostName || 'the laptop') + ', in Downloads.', items.length > 1 ? ['Show', () => openSheet('share')] : ['Show there', () => share.show(item)]);
+  }
+}
+share.addEventListener('arrived', (e) => sayLanded('here', e.detail));
+share.addEventListener('delivered', (e) => sayLanded('there', e.detail));
+share.addEventListener('failed', (e) => {
+  passSay(shortName(e.detail.name) + ' did not make it. ' + e.detail.note, ['Details', () => openSheet('share')], 9000);
+});
+share.addEventListener('pasted', (e) => {
+  const asked = askedForText;
+  askedForText = false;
+  if (!e.detail.ok) return note((hostName || 'The laptop') + ' could not take that text.', 4000);
+  // Text that crossed by itself says nothing. Text sent by a tap says where it is.
+  if (asked) passSay('On ' + (hostName || 'the laptop') + '\'s clipboard.', ['Paste there', () => { keys.press('ctrl+v', true); passSays = null; showShare(); }]);
+});
+
+// Text from the laptop: onto this phone's clipboard.
+share.addEventListener('text', (e) => {
+  const textFrom = e.detail;
+  if (!textFrom) return;
+  const asked = askedForText;
+  askedForText = false;
+  if (document.hidden) {
+    // The phone only takes it while the app is in front.
+    clipWaiting = textFrom;
+    return;
+  }
+  keepText(textFrom, asked);
+});
+
+function keepText(textFrom, asked) {
+  fromLaptop = textFrom;
+  if (shell && shell.copy) {
+    // Text that crossed by itself waits in the app until the person leaves
+    // it, and goes onto the clipboard then. Text asked for goes there now.
+    if (!asked && shell.hold) {
+      try { shell.hold(textFrom); } catch (_) {}
+      return;
+    }
+    let kept = false;
+    try { kept = shell.copy(textFrom); } catch (_) {}
+    if (asked) note(kept ? 'Copied. Paste it anywhere on this phone.' : 'This phone would not take the text.', 3200);
+    return;
+  }
+  // A browser lets a page copy only on a tap. So the text is put where it can be copied by hand.
+  const box = $('share-box');
+  box.value = textFrom;
+  growBox();
+  openSheet('share');
+  box.focus();
+  box.select();
+  note('The text from ' + (hostName || 'the laptop') + ' is in the box. Copy it from there.', 5000);
+}
+
+/** Sends what this phone has copied. `asked`: by a tap, as against by itself on coming back to the app. */
+function sendCopied(asked) {
+  if (!shell || !shell.clip) return;
+  let got = null;
+  try { got = JSON.parse(shell.clip(asked ? 0 : clipSeen) || 'null'); } catch (_) {}
+  if (!got || !got.text) {
+    if (asked) note('There is no text on this phone\'s clipboard.', 3000);
+    return;
+  }
+  clipSeen = got.at || clipSeen;
+  store.set('clipSeen', String(clipSeen));
+  // What came from the laptop a moment ago is not news to it.
+  if (!asked && got.text === fromLaptop) return;
+  askedForText = asked;
+  if (!share.sendText(got.text) && asked) note('Not connected to ' + (hostName || 'the laptop') + ' right now.', 3000);
+}
+
+// The app says when it comes to the front: the moment to pass on what was
+// copied elsewhere on the phone meanwhile, and to take what was waiting.
+window.connectaFocus = () => {
+  if (clipWaiting) {
+    keepText(clipWaiting, false);
+    clipWaiting = '';
+  }
+  if (clipsShared()) sendCopied(false);
+};
+
+// Things handed to the app by another app's "Share", or picked in the app's
+// own file picker: a text, or files this page can read by a number.
+function takeShared() {
+  if (!shell || !shell.takeShared) return;
+  let got = null;
+  try { got = JSON.parse(shell.takeShared() || 'null'); } catch (_) {}
+  if (!got) return;
+  if (got.text) {
+    askedForText = true;
+    share.sendText(got.text);
+  }
+  if (got.files && got.files.length) {
+    share.send(got.files.map((file) => ({
+      name: file.name, size: file.size, type: file.type,
+      open: async () => {
+        const answer = await fetch('/shared/' + file.n);
+        if (!answer.ok || !answer.body) throw new Error('unreadable');
+        return answer.body;
+      },
+    })));
+  }
+}
+window.connectaShared = takeShared;
+takeShared();
+
+$('share-files').addEventListener('click', () => {
+  if (shell && shell.pick) try { return shell.pick(); } catch (_) {}
+  $('share-pick').click();
+});
+$('share-pick').addEventListener('change', (e) => {
+  share.send([...e.target.files].map((file) => ({ name: file.name, size: file.size, type: file.type, open: async () => file.stream() })));
+  e.target.value = '';
+});
+$('share-clip').addEventListener('click', () => sendCopied(true));
+function growBox() {
+  const box = $('share-box');
+  box.style.height = 'auto';
+  box.style.height = Math.min(132, Math.max(44, box.scrollHeight + 2)) + 'px';
+}
+$('share-box').addEventListener('input', growBox);
+$('share-send').addEventListener('click', () => {
+  const box = $('share-box');
+  if (!box.value) return box.focus();
+  askedForText = true;
+  if (!share.sendText(box.value)) return note('Not connected to ' + (hostName || 'the laptop') + ' right now.', 3000);
+  box.value = '';
+  growBox();
+  box.blur();
+});
+$('offer-take').addEventListener('click', takeOffer);
+$('pass-text').addEventListener('click', () => openSheet('share'));
+$('pass-close').addEventListener('click', () => {
+  passSays = null;
+  if (share.offer) offerShown = JSON.stringify(share.offer);
+  // Something still moving keeps its bar: it is put away by opening the list instead.
+  if (share.progress) return openSheet('share');
+  showShare();
+});
+
+// The app's back button closes whatever is open here. True if something was.
+window.connectaBack = () => {
+  for (const sheet of document.querySelectorAll('.sheet')) {
+    if (!sheet.hidden) { sheet.hidden = true; return true; }
+  }
+  if (document.activeElement === text) { text.blur(); return true; }
+  return false;
+};
+
+// --------------------------------------------------------- coming and going
+
+// A phone can lose the laptop without noticing (sleep, a Wi-Fi switch).
+// Coming back to the page reconnects. Leaving it for a while lets go, so
+// the laptop stops capturing for nobody.
+document.addEventListener('visibilitychange', () => {
+  clearTimeout(parkTimer);
+  // While the page is off the screen it says nothing about how the picture
+  // arrives, and the laptop is not to take that silence for a line in trouble.
+  if (session && session.state === 'connected') send(JSON.stringify({ t: 'hidden', on: document.hidden }));
+  if (document.hidden) {
+    parkTimer = setTimeout(() => { if (document.hidden && !leaving) { closeAll(); leaving = false; } }, 20000);
+  } else if (code && !leaving && (!session || session.state === 'closed')) {
+    tryAgain();
+  } else if (session && session.state === 'connected') {
+    keepAwake();
+  }
+});
+window.addEventListener('online', () => { if (code && !session && !leaving) tryAgain(); });
+
+// The Android app says when the phone has moved to another network: from
+// Wi-Fi to mobile data on the way out of the house, or back. What was open
+// belongs to the network it was opened on, and can only go quiet and time
+// out, which took most of half a minute to notice. So it is let go and
+// begun again on the new network, at once.
+//
+// Unless the old network is still there. Android also moves to mobile data
+// when the Wi-Fi stays connected but has lost its way to the internet, and
+// a connection to a laptop on that same Wi-Fi goes on working. So the
+// laptop is asked for an answer first, and a connection that gives one in
+// a second is left alone.
+let movedTimer = 0;
+let moved = false;
+function startOver() {
+  far.failures = 0;
+  far.note = '';
+  away.tries = 0;
+  away.note = '';
+  if (link) { link.close(); link = null; }
+  if (session) session.close();
+  clearTimeout(retryTimer);
+  attempt = 0;
+  if (!hasPicture) veil('Reconnecting');
+  connect();
+}
+window.connectaNetwork = (kind) => {
+  clearTimeout(movedTimer);
+  // Losing the Wi-Fi is told as "none" and, a moment later, "cellular".
+  if (kind === 'none' || !code) return;
+  const asked = performance.now();
+  if (session && session.state === 'connected') send('p' + asked);
+  movedTimer = setTimeout(() => {
+    if (leaving || document.hidden) return;
+    // Something came from the laptop since: the way still works.
+    if (session && session.state === 'connected' && watch.line > asked) return;
+    // A try already under way starts over when it is done (see connect).
+    if (busy) { moved = true; return; }
+    startOver();
+  }, 1000);
+};
+
+// iOS draws its keyboard over the page instead of resizing it. Track the
+// visible area so the keys always sit above the keyboard.
+const visible = window.visualViewport;
+if (visible) {
+  let width = visible.width;
+  let tallest = visible.height;     // the page with no keyboard over it
+  let settle = 0;
+  const fit = () => {
+    document.documentElement.style.setProperty('--vh', visible.height + 'px');
+    if (visible.offsetTop) window.scrollTo(0, 0);
+    if (Math.abs(visible.width - width) > 1) {
+      // Turned on its side: what was tall is not any more.
+      width = visible.width;
+      tallest = visible.height;
+    }
+    tallest = Math.max(tallest, visible.height);
+    if (shell) return;
+    // A browser does not say when the keyboard comes and goes, but the page
+    // is shorter while it is up. Judge only once the size has settled: on
+    // the way there it passes through sizes that mean nothing, and acting on
+    // one of those would put the keyboard away as it opens.
+    clearTimeout(settle);
+    settle = setTimeout(() => keyboardIs(visible.height < tallest - 120), 200);
+  };
+  visible.addEventListener('resize', fit);
+  visible.addEventListener('scroll', fit);
+  fit();
+}
+
+// For looking at the page's state from the developer console and from tests.
+window.connecta = { view, pointer, keys, settings, share, gauge, away, awayWaits: AWAY_WAITS, get session() { return session; }, get link() { return link; } };
+
+if (code) connect();
+else show('pair');
