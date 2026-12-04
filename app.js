@@ -2,7 +2,7 @@
 // touches and typing into pointer moves and keystrokes there.
 
 import { Link, RelayLink, Lookout } from './signal.js';
-import { thisDevice } from './device.js';
+import { thisDevice, printOf } from './device.js';
 import { Session, takesHevc } from './session.js';
 import { View } from './view.js';
 import { Pointer } from './pointer.js';
@@ -68,20 +68,46 @@ function older(a, b) {
 }
 
 // A pairing code is 16 characters. It arrives in the link the QR code holds,
-// after the #, which browsers keep to themselves.
-function readCode(text) {
-  const tail = String(text || '').trim().split('#').pop().toLowerCase().replace(/[^a-z2-7]/g, '');
-  return tail.length === 16 ? tail : '';
+// after the #, which browsers keep to themselves. A link from 0.8.3 says
+// after the code which laptop it is for: a dot, and a print of the laptop's
+// key (device.js), 32 digits out of the four a code never has. A code typed
+// by hand has none.
+function readLink(text) {
+  const tail = String(text || '').trim().split('#').pop().toLowerCase();
+  const whole = /([a-z2-7]{16})\.([0189]{32})(?![0189a-z2-7])/.exec(tail);
+  if (whole) return { code: whole[1], print: whole[2] };
+  const found = tail.replace(/[^a-z2-7]/g, '');
+  return found.length === 16 ? { code: found, print: '' } : null;
 }
 
-const linked = readCode(location.hash);
-let code = linked;
-if (code) {
+function readCode(text) {
+  const link = readLink(text);
+  return link ? link.code : '';
+}
+
+/** Pairs this device from a link, a QR code or a typed code. */
+function pairFrom(link) {
+  thisDevice().pairs(link.print, link.code === code);
+  code = link.code;
   store.set('code', code);
-  // Take it out of the address bar, so a shared screenshot or link does not carry it.
-  history.replaceState(null, '', location.pathname + location.search);
-} else {
-  code = readCode(store.get('code', ''));
+}
+
+let code = readCode(store.get('code', ''));
+const linked = readLink(location.hash);
+// Take it out of the address bar, so a shared screenshot or link does not carry it.
+if (linked) history.replaceState(null, '', location.pathname + location.search);
+// A link opened in a page that is already showing arrives as a new #.
+addEventListener('hashchange', () => { if (readLink(location.hash)) location.reload(); });
+// This device listens to one laptop (device.js). A link for another does
+// not move it there by itself: anyone can send a link, and theirs would
+// put their screen where the laptop's was. It waits for a yes (`askFirst`,
+// at the end).
+let pending = null;
+if (linked) {
+  const kept = thisDevice().expects();
+  const another = linked.print ? !thisDevice().knows(linked.print) : linked.code !== code;
+  if ((kept.key || kept.print) && another) pending = linked;
+  else pairFrom(linked);
 }
 
 // This page is served by the laptop, packed into the Android app, and can
@@ -97,8 +123,9 @@ const DEFAULT_RELAY = 'https://ntfy.sh';
 // Where to look for the laptop: its own address on the home network, and
 // the relay it listens on for phones that are somewhere else. When the
 // laptop itself served this page, its address is the page's.
-const asked = new URLSearchParams(location.search);
-if (hosted && linked) {
+// What the link says of that holds once the link itself does.
+const asked = new URLSearchParams(pending ? '' : location.search);
+if (hosted && linked && !pending) {
   // The link names the relay when it is not the usual one, and what a link
   // names holds until the next link.
   store.set('relay', asked.get('relay') || DEFAULT_RELAY);
@@ -151,8 +178,9 @@ async function reach(quietly = false) {
     winner = await Promise.any(tries);
   } catch (_) {
     // On a quiet look a stranger at the laptop's address proves nothing.
-    const error = new Error(errors.includes('unpaired') && !quietly ? 'unpaired' : 'unreachable');
-    throw Object.assign(error, relayed ? { word: relayed.word, opened: relayed.opened, refused: relayed.refused, skew: relayed.skew } : {});
+    // 'stranger': it knows the pairing code and is not the laptop (signal.js).
+    const error = new Error(quietly ? 'unreachable' : ['stranger', 'unpaired'].find((why) => errors.includes(why)) || 'unreachable');
+    throw Object.assign(error, relayed ? { word: relayed.word, opened: relayed.opened, refused: relayed.refused, skew: relayed.skew, strangers: relayed.strangers } : {});
   }
   for (const attempt of tries) attempt.then((other) => { if (other !== winner) other.close(); }, () => {});
   if (!winner.slow) {
@@ -226,17 +254,19 @@ function show(which) {
   $('stage').hidden = which !== 'stage';
 }
 
-/** Covers the picture with a message. `action` adds a button: [label, fn]. `number` shows large under it. */
-function veil(text, { spin = true, action = null, number = '' } = {}) {
+/** Covers the picture with a message. `action` adds a button, [label, fn], and `other` a second, quieter one. `number` shows large under it. */
+function veil(text, { spin = true, action = null, other = null, number = '' } = {}) {
   $('veil').hidden = false;
   $('veil').classList.toggle('still', !spin);
   $('veil-text').textContent = text;
   $('veil-number').hidden = !number;
   $('veil-number').textContent = number;
-  $('veil-action').hidden = !action;
-  if (action) {
-    $('veil-action').textContent = action[0];
-    $('veil-action').onclick = action[1];
+  for (const [id, button] of [['veil-action', action], ['veil-other', other]]) {
+    $(id).hidden = !button;
+    if (button) {
+      $(id).textContent = button[0];
+      $(id).onclick = button[1];
+    }
   }
 }
 
@@ -257,6 +287,8 @@ function unpair(message) {
   closeAll();
   store.drop('code');
   code = '';
+  // And which laptop it was: the next pairing says which it is to be.
+  thisDevice().forgets();
   show('pair');
   stopScan();
   $('pair-error').hidden = !message;
@@ -272,7 +304,8 @@ function unpair(message) {
  */
 async function connect({ quietly = false } = {}) {
   clearTimeout(retryTimer);
-  if (busy || !code) return;
+  // Nothing goes on while a link waits for its yes (askFirst).
+  if (busy || !code || pending) return;
   busy = true;
   leaving = false;
   paused = false;
@@ -297,6 +330,7 @@ async function connect({ quietly = false } = {}) {
       moved = false;
       return startOver();
     }
+    if (e.message === 'stranger') return posed();
     if (quietly) {
       // Asked for in earnest while this was under way.
       if (away.wanted) return tryAgain();
@@ -397,6 +431,13 @@ async function connect({ quietly = false } = {}) {
       const codecs = (RTCRtpReceiver.getCapabilities && RTCRtpReceiver.getCapabilities('video') || {}).codecs || [];
       formats = [...new Set(codecs.map((c) => c.mimeType.replace('video/', '')).filter((m) => !/^(rtx|red|ulpfec|flexfec-03)$/i.test(m)))];
     } catch (_) {}
+    // What was left aside on the way here because it was not from the
+    // laptop, for the laptop's log: nobody else should know the pairing code.
+    const others = ((link && link.strangers) || 0) + mine.strangers;
+    if (others) {
+      trouble('on the way to this connection it left aside ' + others + (others === 1 ? ' message' : ' messages') +
+        ' sent in this laptop\'s name by something else. Someone else has the pairing code: "New pairing code" in Connecta\'s menu shuts them out');
+    }
     send(JSON.stringify({
       t: 'client', app: appVersion, agent: navigator.userAgent,
       page: hosted ? location.host : '',
@@ -530,6 +571,7 @@ function whyAbsent(found, word) {
       : 'Can\'t reach ' + laptop + '. Check this device\'s internet connection, and that the laptop is switched on and awake.';
   }
   if (word && word.t === 'gone') return saidGone(word);
+  if (found.strangers) return notTheLaptop();
   if (Math.abs(found.skew || 0) > 240) {
     return startOf(laptop) + ' does not answer, and this device\'s clock is ' + Math.round(Math.abs(found.skew) / 60) +
       ' minutes off. Set its date and time to automatic: the laptop takes no message with the wrong time on it.';
@@ -545,8 +587,37 @@ function noteMissed(found, word) {
   const said = word ? ', whose last word was "' + (word.t === 'gone' ? word.why || 'gone' : 'here') + '" ' + when(word.ts) : ', which had left no word';
   const why = found.refused === 429 ? 'the relay took no more messages from its network'
     : !found.opened ? 'it could not reach the relay'
-      : 'the relay was there and the laptop' + said + ', gave no answer';
+      // (The laptop's log takes two hundred characters of this.)
+      : found.strangers ? 'something else answered in its name, and not the laptop' + said
+        : 'the relay was there and the laptop' + said + ', gave no answer';
   store.set('missed', 'earlier, ' + when(Date.now() / 1000) + ' by its clock, it looked for the laptop and did not find it: ' + why);
+}
+
+/**
+ * Something that knows the pairing code answers in the laptop's name, and
+ * is not the laptop this device listens to (signal.js). It was left aside.
+ * Either Connecta was set up afresh on the laptop, which gives it another
+ * key, or someone else has the pairing code.
+ */
+function notTheLaptop() {
+  const laptop = laptopName();
+  return 'Something answers for ' + laptop + ' that is not the laptop this device is paired with, so this device did not go on. ' +
+    'If Connecta was set up again on the laptop, pair again from the QR code in its window. ' +
+    'If not, someone else has your pairing code: choose "New pairing code" in Connecta\'s menu on the laptop.';
+}
+
+/** The same, met at the laptop's own address, where nothing else is tried. */
+function posed() {
+  busy = false;
+  setStatus('off');
+  if (!store.get('missed', '')) {
+    store.set('missed', 'earlier, ' + when(Date.now() / 1000) + ' by its clock, something at this laptop\'s address knew the pairing code and was not this laptop. It did not go on');
+  }
+  veil(notTheLaptop(), { spin: false, action: ['Try again', tryAgain], other: ['Pair again', () => unpair('')] });
+  if (wakeLock) {
+    wakeLock.release().catch(() => {});
+    wakeLock = null;
+  }
 }
 
 function absent(found) {
@@ -639,7 +710,7 @@ function onWord(message) {
 const far = { failures: 0, note: '' };
 const FAR_WAITS = [1500, 6000, 20000, 60000];
 
-function farFailure(blocked, answered) {
+function farFailure(blocked, answered, others) {
   const laptop = hostName || 'the laptop';
   far.failures++;
   far.note = blocked
@@ -647,7 +718,15 @@ function farFailure(blocked, answered) {
       'On ' + laptop + ', open Connecta\'s menu and choose "Mobile networks" for the steps.'
     : answered
       ? 'Found ' + laptop + ', but this network and the one it is on will not let the two connect to each other.'
-      : 'Found ' + laptop + ', but it did not answer the request to connect.';
+      : others
+        // Only answers that were not the laptop's came (session.js).
+        ? 'Found ' + laptop + ', but the answer to this device\'s request came from something else, and this device did not take it. ' +
+          'Someone else has your pairing code: choose "New pairing code" in Connecta\'s menu on the laptop.'
+        : 'Found ' + laptop + ', but it did not answer the request to connect.';
+  if (others && !answered && !store.get('missed', '')) {
+    store.set('missed', 'earlier, ' + when(Date.now() / 1000) + ' by its clock, the only answer to its request to connect came from something that is not this laptop. ' +
+      'Someone else has the pairing code');
+  }
   if (far.failures > FAR_WAITS.length) {
     setStatus('off');
     veil(far.note, { spin: false, action: ['Try again', () => { far.failures = 0; attempt = 0; connect(); }] });
@@ -679,7 +758,7 @@ function onState(state) {
     $('barred').hidden = true;
     // Found through the relay, and never got through.
     const stranded = session && !session.reached && link && link.slow;
-    const [blocked, answered] = [!!(session && session.blocked), !!(session && session.answer)];
+    const [blocked, answered, others] = [!!(session && session.blocked), !!(session && session.answer), session ? session.strangers : 0];
     // The laptop took the request for one from a device nobody has let in.
     const barred = !!(session && session.barred);
     session = null;
@@ -707,7 +786,7 @@ function onState(state) {
       veil(startOf(laptopName()) + ' is not taking requests from this device.', { spin: false, action: ['Ask again', tryAgain] });
       return;
     }
-    if (stranded) return farFailure(blocked, answered);
+    if (stranded) return farFailure(blocked, answered, others);
     // The laptop said it was going: no need to ask the relay whether it is there.
     if (places.relay && away.word && away.word.t === 'gone') return absent({ word: away.word, opened: true, refused: 0, skew: 0 });
     veil(away.note || 'Reconnecting');
@@ -1631,10 +1710,11 @@ $('forget').addEventListener('click', () => {
 
 // ---------------------------------------------------------------- pairing
 
-// What a QR code or a pasted link says: the pairing code, and the laptop's
-// address when the link carries one.
+// What a QR code or a pasted link says: the pairing code, which laptop it
+// is for when the link says (readLink), and the laptop's address when the
+// link carries one.
 function readPairing(text) {
-  const found = readCode(text);
+  const found = readLink(text);
   if (!found) return null;
   let lan = '';
   let relay = '';
@@ -1646,12 +1726,11 @@ function readPairing(text) {
     // unless the link names another.
     else if (link.protocol === 'https:') relay = link.searchParams.get('relay') || DEFAULT_RELAY;
   } catch (_) {}
-  return { code: found, lan, relay };
+  return { code: found.code, print: found.print, lan, relay };
 }
 
 function pairWith(pairing) {
-  code = pairing.code;
-  store.set('code', code);
+  pairFrom(pairing);
   if (pairing.lan) {
     places.lan = pairing.lan;
     store.set('lan', pairing.lan);
@@ -1733,7 +1812,9 @@ function offerApp() {
   const offer = within && /Android/.test(navigator.userAgent) && !appVersion;
   $('app-offer').hidden = !offer;
   if (offer) {
-    $('app-open').href = 'intent://pair?h=' + encodeURIComponent(places.lan || location.host) + '&c=' + code +
+    // With which laptop this is, so the app listens to no other (device.js).
+    const print = printOf(link.laptop);
+    $('app-open').href = 'intent://pair?h=' + encodeURIComponent(places.lan || location.host) + '&c=' + code + (print ? '&k=' + print : '') +
       '#Intent;scheme=connecta;package=app.connecta;end';
   }
   // Inside the app: the laptop may carry a newer one than this.
@@ -2172,5 +2253,43 @@ if (visible) {
 // For looking at the page's state from the developer console and from tests.
 window.connecta = { view, pointer, keys, settings, share, gauge, away, awayWaits: AWAY_WAITS, get session() { return session; }, get link() { return link; } };
 
-if (code) connect();
+/**
+ * A link came for another laptop than the one this device listens to (see
+ * the top). Its own person, with a new laptop or with Connecta set up
+ * afresh, says yes. A link from somebody else gets a no, and changes
+ * nothing.
+ */
+function askFirst() {
+  const link = pending;
+  const settle = (yes) => {
+    pending = null;
+    if (yes) {
+      pairFrom(link);
+      // What the link says of where the laptop is.
+      const said = new URLSearchParams(location.search);
+      if (hosted) {
+        places.relay = said.get('relay') || DEFAULT_RELAY;
+        store.set('relay', places.relay);
+      } else {
+        places.lan = said.get('lan') ?? (location.protocol === 'http:' ? location.host : places.lan);
+        places.relay = said.get('relay') ?? places.relay;
+      }
+      hostName = '';
+      store.drop('host');
+    } else {
+      history.replaceState(null, '', location.pathname);
+    }
+    if (code) connect();
+    else show('pair');
+  };
+  const name = store.get('host', '');
+  show('stage');
+  setStatus('off');
+  veil('This link is for another laptop' + (name ? ', not ' + name + ', which' : ' than the one') + ' this device is paired with. ' +
+    'Pair with it only if it comes from your own Connecta window. A link from somebody else would show you their screen.',
+  { spin: false, action: ['Keep ' + (name || 'my laptop'), () => settle(false)], other: ['Pair with this link', () => settle(true)] });
+}
+
+if (pending) askFirst();
+else if (code) connect();
 else show('pair');

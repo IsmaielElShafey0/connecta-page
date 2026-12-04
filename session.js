@@ -142,6 +142,11 @@ export class Session extends EventTarget {
     // The laptop would not take the request: nobody there has let this
     // device in (or it has been forgotten since).
     this.barred = false;
+    // The request as it was sent, the answer that was taken, and how many
+    // were left aside for not being the laptop's (see start).
+    this.offered = '';
+    this.answer = '';
+    this.strangers = 0;
     // A second way to the laptop for every line, once the laptop has said
     // it is new enough to make use of it (see send).
     this.quick = null;
@@ -227,6 +232,16 @@ export class Session extends EventTarget {
     this.stop = this.link.listen((message) => {
       if (message.id !== this.id) return;
       if (message.t === 'answer') {
+        // One request, one answer, and it has to be the laptop's own. The
+        // answer says whom this device connects to, and whoever has the
+        // pairing code can send one: so a laptop from 0.8.3 signs its
+        // answer, under this request and what it answers, and one that is
+        // not signed so is left aside. The laptop's is still to come.
+        if (this.answer || !this.offered || typeof message.sdp !== 'string') return;
+        if (this.link.vouched && !this.link.vouched(message, 'answer', this.id, digest(this.offered), digest(message.sdp))) {
+          this.strangers++;
+          return;
+        }
         this.answer = message.sdp;
         pc.setRemoteDescription({ type: 'answer', sdp: separate(message.sdp) }).catch((e) => this.close(String(e)));
       } else if (message.t === 'cand') {
@@ -252,6 +267,8 @@ export class Session extends EventTarget {
     // for a request that is not (from 0.8.2, see device.js).
     const sdp = pc.localDescription.sdp;
     const dev = this.link.signed ? this.link.signed('offer', this.id, digest(sdp)) : null;
+    // What was asked, word for word: the laptop's answer is signed under it.
+    this.offered = sdp;
     if (!this.link.send(dev ? { t: 'offer', id: this.id, sdp, dev } : { t: 'offer', id: this.id, sdp })) {
       this.close('unreachable');
     }

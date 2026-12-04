@@ -15,11 +15,67 @@
 // The pairing code finds the laptop. It does not let a device in: a laptop
 // from 0.8.2 also wants to know which device this is, and someone at its
 // screen to have allowed it (`admit`, below, and device.js).
+//
+// Nor does the code say that what answers is the laptop: whoever else has it
+// can answer too. So the device keeps its laptop's key (device.js), and a
+// laptop from 0.8.3 signs what it says with the value only the two of them
+// share: its greeting (`greeting`) and its answer to a request to connect
+// (`vouched`). What is not signed, from someone who is not the laptop, can
+// get in the way and nothing more.
 
 import { keysFor, sealText, openText, seal, open } from './seal.js';
-import { pledge } from './device.js';
+import { pledge, digest } from './device.js';
 
 const HELLO_WITHIN = 4000;
+
+/** A value made up for one greeting, so that the answer to it is to this one and no other. */
+function once() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+const asText = (value) => (typeof value === 'string' ? value : '');
+
+/**
+ * What a greeting says, if it is the laptop's, and null if it is not.
+ *
+ * A laptop from 0.8.3 puts all it says into one text (`said`) and signs it:
+ * under the line it came on ('home' for the laptop's own address, 'away'
+ * for the relay), the value this device made up for its own greeting, and
+ * that text. Then only the text counts, and what stands beside it in the
+ * message is for older pages. The key in it has to be the one this device
+ * keeps, or, if it keeps none, the first it meets.
+ *
+ * An older laptop signs nothing and is taken at its word, until the day the
+ * laptop has signed once: from then on it is held to that.
+ */
+function greeting(device, message, line, nonce) {
+  if (!device) return message;
+  const whole = typeof message.said === 'string' ? message.said : null;
+  let said = message;
+  if (whole !== null) {
+    try { said = JSON.parse(whole); } catch (_) { return null; }
+    if (!said || typeof said !== 'object') return null;
+  }
+  const key = asText(said.key);
+  if (!device.fits(key)) return null;
+  if (whole !== null) {
+    if (!device.vouched(key, message.dev && message.dev.proof, 'hello', line, nonce, digest(whole))) return null;
+  } else if (device.expects().signs) {
+    return null;
+  }
+  return device.takes(key, whole !== null) ? said : null;
+}
+
+/**
+ * Whether `message` carries the laptop's signature under `parts`. A laptop
+ * from before 0.8.3 signs nothing and is taken at its word, until the day
+ * it has said that it signs.
+ */
+function vouched(link, message, parts) {
+  const device = link.device;
+  if (!device || !link.laptop || !device.expects().signs) return true;
+  return device.vouched(link.laptop, message.dev && message.dev.proof, ...parts);
+}
 // The laptop keeps its question up for two minutes.
 const ANSWER_WITHIN = 150000;
 
@@ -105,8 +161,9 @@ export class Link {
   /**
    * Connects, and resolves once the laptop has answered in a way only the
    * holder of the same pairing code could. Rejects with 'unreachable' if
-   * nothing answers there and 'unpaired' if something answers that does not
-   * know the code.
+   * nothing answers there, 'unpaired' if something answers that does not
+   * know the code, and 'stranger' if what answers knows the code and is not
+   * the laptop this device listens to.
    */
   open() {
     return new Promise((resolve, reject) => {
@@ -129,10 +186,12 @@ export class Link {
         reject(new Error(why));
       };
       const timer = setTimeout(() => fail(opened ? 'unpaired' : 'unreachable'), HELLO_WITHIN);
+      const nonce = once();
 
       socket.onopen = () => {
         opened = true;
-        this.send({ t: 'hello' });
+        // With which device this is: a laptop from 0.8.3 signs its answer for it.
+        this.send(this.device ? { t: 'hello', n: nonce, dev: this.device.key } : { t: 'hello' });
       };
       socket.onmessage = (event) => {
         if (typeof event.data === 'string') return;
@@ -141,18 +200,21 @@ export class Link {
         let message;
         try { message = JSON.parse(text); } catch (_) { return; }
         if (!settled && message.t === 'hello') {
+          const said = greeting(this.device, message, 'home', nonce);
+          // It knows the pairing code, and is not the laptop.
+          if (!said) return fail('stranger');
           settled = true;
           clearTimeout(timer);
-          this.host = message.host || '';
-          this.version = message.v || '';
+          this.host = asText(said.host);
+          this.version = asText(said.v);
           /** Whether the laptop's graphics card encodes H.265 (from 0.8.0). */
-          this.hevc = !!message.hevc;
-          this.relay = message.relay || '';
-          this.laptop = message.key || '';
-          this.challenge = message.c || '';
-          this.apk = !!message.apk;
+          this.hevc = said.hevc === true;
+          this.relay = asText(said.relay);
+          this.laptop = asText(said.key);
+          this.challenge = asText(said.c);
+          this.apk = said.apk === true;
           /** The version of the Android app the laptop can hand over. */
-          this.app = message.app || '';
+          this.app = asText(said.app);
           // The laptop closes a line that stays silent, so say something now and then.
           this.beat = setInterval(() => this.send({ t: 'ping' }), 8000);
           resolve(this);
@@ -196,6 +258,11 @@ export class Link {
   signed(what, ...parts) {
     if (!this.device || !this.laptop) return null;
     return { key: this.device.key, proof: this.device.proof(this.laptop, what, this.challenge, ...parts) };
+  }
+
+  /** Whether `message` is signed by the laptop, under `parts` (see `vouched`, at the top). */
+  vouched(message, ...parts) {
+    return vouched(this, message, parts);
   }
 
   /** Calls `listener` with every message from the laptop. Returns a function that stops it. */
@@ -302,6 +369,8 @@ export class RelayLink {
     this.refused = 0;
     /** Seconds this phone's clock is ahead of the relay's. */
     this.skew = 0;
+    /** Greetings left aside, because they were not from the laptop this device listens to. */
+    this.strangers = 0;
     this.onrefused = null;
     /** Called while the laptop is still being looked for, if its last word was that it was going. */
     this.onword = null;
@@ -311,13 +380,13 @@ export class RelayLink {
 
   /** Why the laptop was not found, as far as the relay could tell. */
   failure() {
-    return Object.assign(new Error('unreachable'), { word: this.word, opened: this.opened, refused: this.refused, skew: this.skew });
+    return Object.assign(new Error('unreachable'), { word: this.word, opened: this.opened, refused: this.refused, skew: this.skew, strangers: this.strangers });
   }
 
   /**
    * Resolves once the laptop has answered on the relay. Rejects with
    * 'unreachable' if it has not, and with what the relay knew of it: `word`,
-   * `opened`, `refused` and `skew`, as above.
+   * `opened`, `refused`, `skew` and `strangers`, as above.
    */
   open() {
     return new Promise((resolve, reject) => {
@@ -326,7 +395,7 @@ export class RelayLink {
       let began = Date.now();
       // The relay's clock when this line opened: what is older was kept.
       let since = Infinity;
-      const nonce = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
+      const nonce = once();
       let socket;
       try {
         socket = this.socket = new WebSocket(this.server.replace(/^http/, 'ws') + '/c' + this.keys.topic + 'p/ws?' + KEPT);
@@ -393,17 +462,28 @@ export class RelayLink {
         }
         if (message.t === 'hello') {
           // Only an answer to this hello counts, not a recording of an old one.
-          if (settled || message.n !== nonce) return;
+          if (message.n !== nonce) return;
+          // And only the laptop's. Everyone who has the pairing code reads
+          // this channel and can write to it, so another may answer too,
+          // and first: it is left aside, and the wait for the laptop goes
+          // on. (The laptop's own greeting is looked at even when one has
+          // been taken already: it may be the first that is signed.)
+          const said = greeting(this.device, message, 'away', nonce);
+          if (!said) {
+            this.strangers++;
+            return;
+          }
+          if (settled) return;
           settled = true;
           clearTimeout(timer);
           this.onrefused = null;
-          this.host = message.host || '';
-          this.version = message.v || '';
-          this.hevc = !!message.hevc;
-          this.lan = message.lan || '';
-          this.laptop = message.key || '';
+          this.host = asText(said.host);
+          this.version = asText(said.v);
+          this.hevc = said.hevc === true;
+          this.lan = asText(said.lan);
+          this.laptop = asText(said.key);
           // Only saves a question: the laptop checks every request itself.
-          this.admitted = message.known === true;
+          this.admitted = said.known === true;
           resolve(this);
           return;
         }
@@ -437,6 +517,11 @@ export class RelayLink {
   stamp(what, ...parts) {
     const at = String(Math.floor(Date.now() / 1000));
     return { at, proof: this.device.proof(this.laptop, what, at, ...parts) };
+  }
+
+  /** Whether `message` is signed by the laptop, under `parts` (see `vouched`, at the top). */
+  vouched(message, ...parts) {
+    return vouched(this, message, parts);
   }
 
   get connected() {

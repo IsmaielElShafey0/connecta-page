@@ -176,6 +176,8 @@ svg .fill { fill: currentColor; stroke: none; }
   background: var(--key);
   font-weight: 600;
 }
+/* A second choice under the first, where a message offers two. */
+.veil button.quiet { margin-top: -4px; border-color: transparent; background: none; color: var(--blue); font-weight: 500; }
 .spinner {
   width: 22px;
   height: 22px;
