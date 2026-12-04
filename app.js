@@ -770,7 +770,7 @@ function onState(state) {
     // The network often comes back by itself. Give it a few seconds.
     lostTimer = setTimeout(() => { if (session) session.close(); }, 6000);
   } else if (state === 'closed') {
-    $('barred').hidden = true;
+    onBarred({ on: false });
     // Found through the relay, and never got through.
     const stranded = session && !session.reached && link && link.slow;
     const [blocked, answered, others] = [!!(session && session.blocked), !!(session && session.answer), session ? session.strangers : 0];
@@ -938,6 +938,10 @@ function onLine(line) {
         onGame(message);
       } else if (message.t === 'padstate') {
         onPadState(message);
+      } else if (message.t === 'front') {
+        game.front = message;
+      } else if (message.t === 'notgame') {
+        onNotGame(message);
       } else if (message.t === 'padprefs') {
         onPadPrefs(message);
       }
@@ -965,11 +969,24 @@ function sendTyping() {
 // lands, and does not say so. The laptop tells the phone when such a window
 // arrives. All that can be done from here is to watch it, or to have the
 // window that was in front before put back there.
+//
+// It waits two seconds, for a window that is gone by then is not worth the
+// words, and stays away while a game is played: a controller still reaches
+// a game run as administrator, and the game's own chip says what does not.
+let barredTimer = 0;
 function onBarred(message) {
-  $('barred').hidden = !message.on;
-  if (!message.on) return;
-  $('barred-text').textContent = (message.title || 'The window in front') +
-    ' runs as administrator. You can watch it here, but Windows drops every tap and key while it is in front.';
+  game.barred = message.on ? message : null;
+  clearTimeout(barredTimer);
+  barredTimer = 0;
+  if (message.on) {
+    $('barred-text').textContent = (message.title || 'The window in front') +
+      ' runs as administrator. You can watch it here, but Windows drops every tap and key while it is in front.';
+    barredTimer = setTimeout(() => { barredTimer = 0; showBarred(); }, 2000);
+  }
+  showBarred();
+}
+function showBarred() {
+  $('barred').hidden = !game.barred || !!barredTimer || playing();
 }
 $('barred-leave').addEventListener('click', () => send(JSON.stringify({ t: 'leave' })));
 
@@ -1516,6 +1533,25 @@ function wake() {
 $('float').addEventListener('pointerdown', wake);
 wake();
 
+// With the phone on its side the tools fold to one small button (style.css).
+// Opened, they fold again a moment after one of them is used, or after a few
+// seconds without one.
+const TOOLS_OPEN_MS = 6000;
+let foldTimer = 0;
+function setTools(open) {
+  $('float').classList.toggle('open', open);
+  $('float-more').setAttribute('aria-expanded', String(open));
+  clearTimeout(foldTimer);
+  if (open) foldTimer = setTimeout(() => setTools(false), TOOLS_OPEN_MS);
+  wake();
+}
+$('float').addEventListener('pointerup', (e) => {
+  const tool = e.target.closest('.tool');
+  if (!tool || tool.id === 'float-more' || !$('float').classList.contains('open')) return;
+  clearTimeout(foldTimer);
+  foldTimer = setTimeout(() => setTools(false), 150);
+});
+
 // ------------------------------------------------------------------- keys
 
 const fkeys = $('fkeys');
@@ -1606,12 +1642,8 @@ const actions = {
   },
   // A game's menu that wants the pointer: the game rests while it is taken.
   pointer: () => setPointerMode(!game.pointer),
-  // While a game is played the tools fold away; this opens them again.
-  tools: () => {
-    const open = $('float').classList.toggle('open');
-    $('float-more').setAttribute('aria-expanded', String(open));
-    wake();
-  },
+  // The tools fold to one button; this opens them, and folds them again.
+  tools: () => setTools(!$('float').classList.contains('open')),
 };
 bindKeys($('stage'), keys, actions);
 
@@ -1808,6 +1840,8 @@ const game = {
   resume: null,       // the game this phone played when its session dropped
   between: false,     // a session dropped: the next one's greeting says whether the game goes on
   played: false,      // whether this phone was playing when last put in step (showGame)
+  front: null,        // what is in front when no game is: part of Windows, and the game to put back (from 0.9.2)
+  barred: null,       // the laptop's last word on a window run as administrator in front
 };
 
 // What the laptop calls a kind of game, as words.
@@ -1850,10 +1884,7 @@ const controller = new Controller({
   // A tap on no control clicks there only while the laptop's own pointer
   // shows, in a menu say. While it is hidden the game steers by the mouse.
   tap: (x, y) => { if (game.cursor) asTouch.tap(1, x, y); },
-  touched: () => {
-    $('float').classList.remove('open');
-    $('float-more').setAttribute('aria-expanded', 'false');
-  },
+  touched: () => { if ($('float').classList.contains('open')) setTools(false); },
 });
 controller.setPrefs(padPrefs);
 controller.onlayout = guardGestures;
@@ -1864,7 +1895,7 @@ document.addEventListener('pointerdown', () => { game.touched = performance.now(
 pad.onused = () => {
   if (!game.aware || !session) return;
   const notice = game.notice;
-  if (!notice) return askToPlay(true);
+  if (!notice) return game.front && game.front.back ? offerBack() : game.front && game.front.windows ? undefined : askToPlay(true);
   if (notice.mode === 'off') return;
   if (!game.active) {
     // Only a guess that this is a game: its chip asks first.
@@ -1912,7 +1943,7 @@ function onGame(message) {
     // The pointer was taken for the last game's menus, not this one's.
     game.pointer = false;
     game.firstInput = 0;
-    for (const id of ['ask', 'player', 'noticed', 'driver', 'admin', 'cheat', 'react', 'unplugged', 'pointer']) unchip(id);
+    for (const id of ['ask', 'player', 'noticed', 'driver', 'admin', 'cheat', 'react', 'unplugged', 'pointer', 'nopointer']) unchip(id);
     // Only a guess that this is a game: the person is asked first.
     if (!message.sure && !game.wanted) game.active = false;
   }
@@ -1971,7 +2002,7 @@ function vouch() {
 }
 
 // The chips of the game in front, which go with it.
-const GAME_CHIPS = ['ask', 'player', 'noticed', 'driver', 'admin', 'cheat', 'react', 'busy', 'unplugged', 'pointer'];
+const GAME_CHIPS = ['ask', 'player', 'noticed', 'driver', 'admin', 'cheat', 'react', 'busy', 'unplugged', 'pointer', 'nopointer'];
 
 /** What is known of the game in front goes, and the controls with it. */
 function dropGame() {
@@ -2011,6 +2042,7 @@ function endGame() {
 function gameReset() {
   game.aware = false;
   game.state = null;
+  game.front = null;
   game.cursor = false;
   game.wanted = false;
   // The keyboard's setting goes in the greeting (see connect).
@@ -2025,6 +2057,32 @@ function gameReset() {
   dropGame();
   showGame();
   if (!$('gamepad').hidden) showGameMenu();
+}
+
+/**
+ * The laptop's answer to a phone that called a part of Windows a game (the
+ * desktop, the taskbar, the Start menu): it is none, and the game last
+ * played is put back in front, if it still runs (from 0.9.2).
+ */
+function onNotGame(message) {
+  game.wanted = false;
+  unchip('use');
+  const what = message.name || 'That';
+  note(what + ' is part of Windows, not a game.' + (message.back ? ' ' + message.back + ' is back in front.' : ''), 5000);
+}
+
+/** The game last played still runs, behind what is in front now: put it back? */
+function offerBack() {
+  const back = game.front && game.front.back;
+  if (!back || chipsOn.has('use') || chipsShut.has('use')) return;
+  chip('use', 'Put ' + back + ' back in front?', [['Yes', () => putBack()]], 10000);
+}
+
+function putBack() {
+  const back = game.front && game.front.back;
+  if (!back || !send(JSON.stringify({ t: 'gamefront' }))) return;
+  game.wanted = true;
+  note('Putting ' + back + ' back in front.', 3000);
 }
 
 /** Asks whether the window in front is a game to play with the controller. */
@@ -2084,7 +2142,7 @@ function notReacting(id) {
 // Why the laptop's virtual controller is not plugged in, as the laptop says
 // it: a word for what was chosen, or the error it met. "keys" is the game's
 // mode and needs no words; "off" is the person's Unplug.
-const WHY_CHOSEN = new Map([['keys', ''], ['off', 'Unplugged.']]);
+const WHY_CHOSEN = new Map([['keys', ''], ['off', 'Unplugged.'], ['pointer', '']]);
 
 /** The words for why the controller is not plugged in, if any are needed. */
 function whyWords(why) {
@@ -2131,6 +2189,8 @@ function showGame() {
   // Play starting with the phone keyboard up (a game started by typing its
   // name, say): the keyboard goes, or the controller would not show.
   if (on && !game.played && document.activeElement === text) closeKeyboard();
+  // The tools fold as play starts or stops: the bar moves.
+  if (on !== game.played && $('float').classList.contains('open')) setTools(false);
   game.played = on;
   if (!on) game.pointer = false;
   const pointing = on && game.pointer;
@@ -2149,10 +2209,7 @@ function showGame() {
   }
   if (!pointing) unchip('pointer');
   $('game-entry').hidden = !game.aware;
-  if (!on) {
-    $('float').classList.remove('open');
-    $('float-more').setAttribute('aria-expanded', 'false');
-  }
+  if (!on) for (const bar of document.querySelectorAll('.chip.open, .pass.open, .barred.open')) bar.classList.remove('open');
   // The bars at the bottom of the picture come up, out of the thumbs' way.
   const lower = document.querySelector('.lower');
   if (on && lower.parentElement !== $('upper')) $('upper').append(lower);
@@ -2175,6 +2232,7 @@ function showGame() {
   guardBack(on);
   guardGestures();
   showGameChips(on);
+  showBarred();
 }
 
 /** The chips that hang on how the phone is held and where the page runs. */
@@ -2315,7 +2373,14 @@ sideways.addEventListener('change', () => {
 function gameTap() {
   wake();
   const notice = game.notice;
-  if (!notice) return askToPlay(false);
+  if (!notice) {
+    // The game last played, gone behind something else: back in front.
+    if (game.front && game.front.back) return putBack();
+    if (game.front && game.front.windows) {
+      return chip('use', 'That is part of Windows, not a game. Open the game on the laptop, then tap the controller button.', [], 6000);
+    }
+    return askToPlay(false);
+  }
   if (notice.mode === 'off') return openSheet('gamepad');
   if (!playing()) return startPlaying(false);
   // The pointer taken: back to the game, with the controls showing.
@@ -2376,7 +2441,17 @@ for (const tool of [$('game-tool'), $('game-head')]) holdable(tool, gameTap, () 
 function setPointerMode(on) {
   on = !!on && playing();
   if (on === game.pointer) return;
+  // Windows drops the pointer's clicks in a game run as administrator, as it
+  // drops keys. Its menus answer the controller.
+  if (on && game.notice.barred) {
+    chip('nopointer', (game.notice.name || 'This game') + " runs as administrator, so Windows drops the pointer's clicks. Its menus answer the controller.", [], 8000);
+    return;
+  }
   game.pointer = on;
+  // A game played with the controller may heed nothing else while one is
+  // plugged in (INSIDE does): the laptop unplugs it while the phone points,
+  // and plugs it in again after (from 0.9.2).
+  if (game.notice.mode === 'pad') send(JSON.stringify(on ? { t: 'pad', on: false, for: 'pointer' } : { t: 'pad', on: true }));
   if (on) {
     chip('pointer', 'Touches move the laptop\'s pointer now, for the game\'s menus.' +
       (pad.hasPads ? ' So does the left stick. A clicks and B is Esc.' : ''),
@@ -2398,12 +2473,21 @@ const chipsOn = new Map();
 const chipsShut = new Set();
 const SHUT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
 
+// The mark a chip shows when it is folded to a button, while a game is
+// played (style.css): what it asks, what went wrong, or word on the game.
+const CHIP_MARKS = {
+  ask: '?', player: '?', use: '?', react: '?', full: '?',
+  admin: '!', driver: '!', unplugged: '!', busy: '!', cheat: '!', nopointer: '!',
+};
+
 function chip(id, words, actions = [], ms = 0) {
   let el = chipsOn.get(id);
   if (!el) {
     el = document.createElement('div');
-    el.className = 'chip';
+    el.className = 'chip fresh';
     el.dataset.chip = id;
+    el.dataset.mark = CHIP_MARKS[id] || 'i';
+    setTimeout(() => el.classList.remove('fresh'), 1600);
     $('chips').append(el);
     chipsOn.set(id, el);
   }
@@ -2444,6 +2528,28 @@ function unchip(id) {
 }
 // A touch on a chip is the chip's, not a touch on the picture under it.
 $('chips').addEventListener('pointerdown', (e) => e.stopPropagation());
+
+// While a game is played with the phone on its side, the bars over the
+// picture are folded to small round buttons (style.css). A tap opens one,
+// the others fold, and it folds again by itself a few seconds on; a touch
+// on it while open gives it those seconds again.
+const BAR_OPEN_MS = 6000;
+function unfold(bar) {
+  clearTimeout(bar.foldTimer);
+  bar.foldTimer = setTimeout(() => bar.classList.remove('open'), BAR_OPEN_MS);
+  if (bar.classList.contains('open')) return false;
+  for (const other of document.querySelectorAll('.chip.open, .pass.open, .barred.open')) if (other !== bar) other.classList.remove('open');
+  bar.classList.add('open');
+  return true;
+}
+$('upper').addEventListener('pointerdown', (e) => {
+  if (!('game' in document.body.dataset) || !sideways.matches) return;
+  const bar = e.target.closest('.chip, .pass, .barred');
+  if (!bar) return;
+  e.stopPropagation();
+  // The tap that opens it is only that: not a tap on what it opens to.
+  if (unfold(bar)) e.preventDefault();
+}, true);
 
 // ------------------------------------------------- the controller's settings
 
@@ -2801,19 +2907,36 @@ function offerApp() {
     $('app-open').href = 'intent://pair?h=' + encodeURIComponent(places.lan || location.host) + '&c=' + code + (print ? '&k=' + print : '') +
       '#Intent;scheme=connecta;package=app.connecta;end';
   }
-  // Inside the app: the laptop may carry a newer one than this.
-  const newer = within && !!appVersion && !!link.app && older(appVersion, link.app);
+  // Inside the app: the laptop may carry a newer one than this. It comes
+  // through the connection, at home or away (from 0.9.2).
+  const newer = !!link && !!appVersion && !!link.app && older(appVersion, link.app);
   $('app-update').hidden = !newer;
   if (newer) {
-    $('app-update-get').href = 'http://' + (places.lan || location.host) + '/connecta.apk';
     $('app-update-help').textContent = 'This app is version ' + appVersion + '. ' + (hostName || 'The laptop') +
-      ' has version ' + link.app + '. It downloads in the browser; open it there to install over this one.';
+      ' has version ' + link.app + '. It comes through this connection, and Android then asks whether to install it over this one.';
     if (!toldUpdate) {
       toldUpdate = true;
       note('A newer version of this app is ready. Open the settings to update.', 6000);
     }
   }
 }
+
+// The new version of the app, asked of the laptop: it comes as a file, and
+// Android's installer opens on it when it is here.
+let wantApp = '';
+$('app-update-get').addEventListener('click', (event) => {
+  event.preventDefault();
+  const version = (link && link.app) || '';
+  if (share.say({ t: 'app' })) {
+    wantApp = version || 'new';
+    note('Getting version ' + version + ' from ' + (hostName || 'the laptop') + '. Android asks to install it once it is here.', 6000);
+  } else if (link && link.apk && !link.slow) {
+    // Not in a session: at home the laptop hands it to the browser.
+    location.href = 'http://' + (places.lan || location.host) + '/connecta.apk';
+  } else {
+    note('Connect to ' + (hostName || 'the laptop') + ' first. The new version comes through the connection.', 5000);
+  }
+});
 
 // ------------------------------------------------- passing things across
 
@@ -2998,7 +3121,17 @@ function sayLanded(where, item) {
     passSay(what + ' on ' + (hostName || 'the laptop') + ', in Downloads.', items.length > 1 ? ['Show', () => openSheet('share')] : ['Show there', () => share.show(item)]);
   }
 }
-share.addEventListener('arrived', (e) => sayLanded('here', e.detail));
+share.addEventListener('arrived', (e) => {
+  const item = e.detail;
+  // The app that was asked for: straight to Android's installer.
+  if (wantApp && /^Connecta-[\d.]+\.apk$/i.test(item.name) && shell && shell.openSaved) {
+    wantApp = '';
+    passSay('Version ' + item.name.slice(9, -4) + ' is here. Android asks whether to install it.', ['Install', () => share.show(item)], 15000);
+    share.show(item);
+    return;
+  }
+  sayLanded('here', item);
+});
 share.addEventListener('delivered', (e) => sayLanded('there', e.detail));
 share.addEventListener('failed', (e) => {
   passSay(shortName(e.detail.name) + ' did not make it. ' + e.detail.note, ['Details', () => openSheet('share')], 9000);

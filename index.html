@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' ws: wss: http: https:; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; style-src 'self' 'unsafe-inline'">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="color-scheme" content="dark light">
-<meta name="theme-color" content="#0b1226">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -80,7 +80,7 @@
     <p class="note" id="note" role="status" hidden></p>
     <div class="lower">
       <!-- Something on its way between the two, or on offer from the laptop. -->
-      <div class="pass" id="pass" role="status" hidden>
+      <div class="pass" id="pass" role="status" data-mark="↕" hidden>
         <p id="pass-text" dir="auto"></p>
         <button type="button" id="pass-action" hidden></button>
         <button type="button" class="x" id="pass-close" aria-label="Dismiss">
@@ -89,7 +89,7 @@
         <i class="sofar" id="pass-fill"></i>
       </div>
       <!-- A window in front on the laptop that Windows lets Connecta show and not work. -->
-      <div class="barred" id="barred" role="status" hidden>
+      <div class="barred" id="barred" role="status" data-mark="!" hidden>
         <p id="barred-text"></p>
         <button type="button" id="barred-leave" aria-label="Go back to the window that was in front before">Go back</button>
       </div>
@@ -111,9 +111,9 @@
       <button type="button" class="tool pointer-tool" id="pointer-tool" data-do="pointer" data-late hidden aria-label="Use the pointer, for the game's menus" aria-pressed="false">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5v15l4-3.9 2.7 5.9 2.6-1.2-2.7-5.8H18z"/></svg>
       </button>
-      <!-- While a game is played the tools fold away behind this. -->
-      <button type="button" class="tool more-tool" id="float-more" data-do="tools" data-late aria-label="All tools" aria-expanded="false">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg>
+      <!-- The tools fold away behind this, and open from it (from 0.9.2). -->
+      <button type="button" class="tool more-tool" id="float-more" data-do="tools" data-late aria-label="Tools" aria-expanded="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/></svg>
       </button>
       <button type="button" class="tool" data-do="keyboard" data-late aria-label="Keyboard">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M7 14h10"/></svg>

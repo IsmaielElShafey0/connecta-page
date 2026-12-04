@@ -152,6 +152,8 @@ export class Link {
     this.version = '';
     /** Where to find this laptop from another network, if it allows that. */
     this.relay = '';
+    this.apk = false;
+    this.app = '';
     this.slow = false;
     this.beat = 0;
     this.listeners = new Set();
@@ -359,6 +361,8 @@ export class RelayLink {
     this.relay = server;
     /** Where the laptop is at home today, as it says in its answer (from 0.8.1). */
     this.lan = '';
+    /** The version of the Android app the laptop can hand over (from 0.9.2). */
+    this.app = '';
     // Each message is a separate request, so the session sends as few as it can.
     this.slow = true;
     /** The laptop's last word on whether it is there: {t: 'here' | 'gone', why, ts}. */
@@ -482,6 +486,7 @@ export class RelayLink {
           this.hevc = said.hevc === true;
           this.lan = asText(said.lan);
           this.laptop = asText(said.key);
+          this.app = asText(said.app);
           // Only saves a question: the laptop checks every request itself.
           this.admitted = said.known === true;
           resolve(this);

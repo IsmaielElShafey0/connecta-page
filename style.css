@@ -4,21 +4,25 @@
  * trackpad under the thumbs. On its side the screen takes everything and the
  * tools float over it.
  *
- * The session is dark whatever the phone's theme, so the only bright thing is
- * the laptop's screen. */
+ * Black and white, whatever the phone's theme (from 0.9.2): black behind
+ * everything, white for what is written and drawn, and a thin grey edge
+ * where one thing ends and the next begins. What is pressed or chosen turns
+ * the two round. The laptop's screen is the only colour there is. */
 
 :root {
-  --base: #0b1226;     /* behind everything */
-  --deck: #101a36;     /* the trackpad and sheets */
-  --key: #18244a;      /* a key cap */
-  --key-down: #26386e;
-  --line: #26355f;
-  --ink: #e6ecfa;
-  --muted: #8f9cc0;
-  --blue: #7ca0ff;
-  --live: #3fcf95;
-  --warn: #f0b24a;
-  --bad: #ff8f8f;
+  --base: #000;        /* behind everything */
+  --deck: #000;        /* the trackpad and sheets, set apart by their edges */
+  --key: #000;         /* a key cap, outlined */
+  --key-down: #fff;    /* pressed or chosen: white, with black on it */
+  --on-down: #000;
+  --line: #3a3a3a;
+  --ink: #fff;
+  --muted: #9a9a9a;
+  --blue: #fff;        /* what stands out */
+  --live: #fff;
+  --warn: #9a9a9a;
+  --bad: #fff;
+  --glass: rgba(0, 0, 0, 0.9);  /* a bar over the picture */
   --edge-l: max(8px, env(safe-area-inset-left));
   --edge-r: max(8px, env(safe-area-inset-right));
   --edge-b: env(safe-area-inset-bottom);
@@ -82,8 +86,8 @@ svg .fill { fill: currentColor; stroke: none; }
   padding: 0 18px;
   border: 0;
   border-radius: 10px;
-  background: var(--blue);
-  color: #08122e;
+  background: #fff;
+  color: #000;
   font-weight: 650;
 }
 .pair-error { margin-top: 12px; color: var(--warn); font-size: 14px; line-height: 1.45; }
@@ -91,7 +95,7 @@ svg .fill { fill: currentColor; stroke: none; }
 .pair-scan > button { width: 100%; }
 .finder { position: relative; margin-top: 12px; border-radius: 14px; overflow: hidden; background: #000; aspect-ratio: 1; }
 .finder video { width: 100%; height: 100%; object-fit: cover; display: block; }
-.finder button { position: absolute; right: 10px; bottom: 10px; height: 40px; background: rgba(11, 18, 38, 0.85); color: var(--ink); border: 1px solid var(--line); }
+.finder button { position: absolute; right: 10px; bottom: 10px; height: 40px; background: var(--glass); color: var(--ink); border: 1px solid var(--line); }
 
 /* --------------------------------------------------------------- stage */
 
@@ -116,7 +120,7 @@ svg .fill { fill: currentColor; stroke: none; }
 /* Smaller than a thumb, so it answers to touches a little outside it too. */
 .status .handoff { flex: none; position: relative; display: grid; place-items: center; width: 38px; height: 24px; margin-right: -6px; border: 0; border-radius: 7px; background: none; color: var(--ink); }
 .status .handoff::before { content: ""; position: absolute; inset: -4px -2px -10px -6px; }
-.status .handoff.down { background: var(--key-down); }
+.status .handoff.down { background: var(--key-down); color: var(--on-down); }
 .status .handoff svg { width: 17px; height: 17px; }
 .share-dot { position: absolute; top: 2px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--blue); box-shadow: 0 0 0 2px var(--base); }
 .tool { position: relative; }
@@ -162,7 +166,7 @@ svg .fill { fill: currentColor; stroke: none; }
   justify-content: center;
   gap: 14px;
   padding: 24px;
-  background: rgba(7, 12, 28, 0.86);
+  background: rgba(0, 0, 0, 0.86);
   text-align: center;
 }
 .veil p { max-width: 30ch; font-size: 15px; line-height: 1.45; text-wrap: balance; }
@@ -171,13 +175,14 @@ svg .fill { fill: currentColor; stroke: none; }
 .veil button {
   height: 40px;
   padding: 0 16px;
-  border: 1px solid var(--line);
+  border: 1px solid #fff;
   border-radius: 10px;
-  background: var(--key);
+  background: #fff;
+  color: #000;
   font-weight: 600;
 }
 /* A second choice under the first, where a message offers two. */
-.veil button.quiet { margin-top: -4px; border-color: transparent; background: none; color: var(--blue); font-weight: 500; }
+.veil button.quiet { margin-top: -4px; border-color: transparent; background: none; color: var(--ink); font-weight: 500; text-decoration: underline; text-underline-offset: 3px; }
 .spinner {
   width: 22px;
   height: 22px;
@@ -200,7 +205,7 @@ svg .fill { fill: currentColor; stroke: none; }
   padding: 9px 10px 9px 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: rgba(16, 26, 54, 0.96);
+  background: var(--glass);
   font-size: 13.5px;
   line-height: 1.4;
 }
@@ -209,9 +214,10 @@ svg .fill { fill: currentColor; stroke: none; }
   flex: none;
   height: 38px;
   padding: 0 14px;
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: 9px;
-  background: var(--key);
+  background: #fff;
+  color: #000;
   font-weight: 600;
 }
 
@@ -223,7 +229,7 @@ svg .fill { fill: currentColor; stroke: none; }
   padding: 9px 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: rgba(16, 26, 54, 0.94);
+  background: var(--glass);
   font-size: 13.5px;
   line-height: 1.4;
   pointer-events: none;
@@ -239,13 +245,13 @@ svg .fill { fill: currentColor; stroke: none; }
   padding: 6px 6px 7px 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: rgba(16, 26, 54, 0.96);
+  background: var(--glass);
   font-size: 13.5px;
   line-height: 1.35;
   overflow: hidden;
 }
 .pass p { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pass button { flex: none; height: 32px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--key); color: var(--blue); font-weight: 600; }
+.pass button { flex: none; height: 32px; padding: 0 12px; border: 0; border-radius: 8px; background: #fff; color: #000; font-weight: 600; }
 .pass button.x { width: 32px; padding: 0; display: grid; place-items: center; background: none; color: var(--muted); }
 .pass button.x svg { width: 16px; height: 16px; }
 /* How far along: a line on the lower edge that fills from the left. */
@@ -283,22 +289,23 @@ svg .fill { fill: currentColor; stroke: none; }
   border: 0;
   border-radius: 8px;
   background: var(--key);
+  box-shadow: inset 0 0 0 1px var(--line);
   color: var(--ink);
   font-size: 13.5px;
   font-weight: 560;
   white-space: nowrap;
   overflow: hidden;
 }
-.key.down { background: var(--key-down); }
-.key.accent { color: var(--blue); }
-.key.plain { background: none; color: var(--muted); }
+.key.down { background: var(--key-down); color: var(--on-down); }
+.key.accent { box-shadow: inset 0 0 0 1.5px #fff; font-weight: 650; }
+.key.plain { background: none; box-shadow: none; color: var(--muted); }
 .key.danger { color: var(--bad); }
 .key svg { width: 20px; height: 20px; }
 
 /* A modifier that is on: outlined for the next key, filled while it stays. */
 .key.mod[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px var(--blue); color: var(--blue); }
-.key.mod[data-lock] { background: var(--blue); color: #08122e; box-shadow: none; }
-body[data-typing] #keyboard-key { background: var(--blue); color: #08122e; }
+.key.mod[data-lock] { background: #fff; color: #000; box-shadow: none; }
+body[data-typing] #keyboard-key { background: #fff; color: #000; }
 
 /* ---------------------------------------------------------------- deck */
 
@@ -334,7 +341,7 @@ body[data-typing] #keyboard-key { background: var(--blue); color: #08122e; }
   background: none;
   color: var(--muted);
 }
-.pad-fit.down { background: var(--key); color: var(--ink); }
+.pad-fit.down { background: var(--key-down); color: var(--on-down); }
 
 .composer { display: none; align-items: stretch; gap: 6px; }
 .composer textarea {
@@ -391,7 +398,7 @@ body[data-typing] .deck { padding-bottom: 6px; }
     padding: 3px;
     border: 1px solid var(--line);
     border-radius: 13px;
-    background: rgba(11, 18, 38, 0.82);
+    background: rgba(0, 0, 0, 0.8);
     transition: opacity 0.5s;
   }
   .float.idle { opacity: 0.32; }
@@ -407,7 +414,7 @@ body[data-typing] .deck { padding-bottom: 6px; }
   background: none;
   color: var(--ink);
 }
-.tool.down { background: var(--key-down); }
+.tool.down { background: var(--key-down); color: var(--on-down); }
 .float .when-touch, body[data-mode="touch"] .float .when-pad { display: none; }
 body[data-mode="touch"] .float .when-touch { display: block; }
 
@@ -439,9 +446,9 @@ body[data-mode="touch"] .float .when-touch { display: block; }
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  border: 1.5px solid rgba(143, 156, 192, 0.55);
+  border: 1.5px solid rgba(255, 255, 255, 0.55);
   border-radius: 50%;
-  background: rgba(24, 36, 74, 0.72);
+  background: rgba(0, 0, 0, 0.55);
   color: var(--ink);
   line-height: 1.05;
   text-align: center;
@@ -454,11 +461,8 @@ body[data-mode="touch"] .float .when-touch { display: block; }
 /* Keys mode: what the key is thought to do in the game, small under it. */
 .gb small { max-width: 100%; padding: 1px 4px 0; font-size: calc(10px * var(--s)); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gb small:empty { display: none; }
-.gb.on { background: var(--key-down); border-color: var(--blue); }
-.controller[data-mode="pad"] .gb-a b { color: var(--live); }
-.controller[data-mode="pad"] .gb-b b { color: var(--bad); }
-.controller[data-mode="pad"] .gb-x b { color: var(--blue); }
-.controller[data-mode="pad"] .gb-y b { color: var(--warn); }
+.gb.on { background: #fff; border-color: #fff; color: #000; }
+.gb.on small { color: #000; }
 
 /* The d-pad: four arms round an empty middle. */
 .gd i {
@@ -467,9 +471,9 @@ body[data-mode="touch"] .float .when-touch { display: block; }
   place-items: center;
   width: 33.34%;
   height: 33.34%;
-  border: 1.5px solid rgba(143, 156, 192, 0.55);
+  border: 1.5px solid rgba(255, 255, 255, 0.55);
   border-radius: calc(8px * var(--s));
-  background: rgba(24, 36, 74, 0.72);
+  background: rgba(0, 0, 0, 0.55);
 }
 .gd i[data-arm="up"] { left: 33.33%; top: 0; }
 .gd i[data-arm="down"] { left: 33.33%; top: 66.66%; }
@@ -481,17 +485,18 @@ body[data-mode="touch"] .float .when-touch { display: block; }
 .gd i[data-arm="right"] svg { transform: rotate(90deg); }
 .gd i.keyed svg { display: none; }
 .gd i b { font-size: calc(12.5px * var(--s)); font-weight: 650; white-space: nowrap; }
-.gd i.on { background: var(--key-down); border-color: var(--blue); }
+.gd i.on { background: #fff; border-color: #fff; color: #000; }
+.gd i.on svg { color: #000; }
 
 /* The stick: where it sat down, and where the thumb has it. */
 .gs i, .gs span { position: absolute; left: 0; top: 0; }
 .gs .base, .gs .ring { width: calc(140px * var(--s)); height: calc(140px * var(--s)); border-radius: 50%; }
-.gs .base { border: 1.5px solid rgba(143, 156, 192, 0.55); background: rgba(24, 36, 74, 0.35); }
-.gs .ring { display: none; border: 2px solid rgba(240, 178, 74, 0.35); }
+.gs .base { border: 1.5px solid rgba(255, 255, 255, 0.55); background: rgba(0, 0, 0, 0.35); }
+.gs .ring { display: none; border: 2px solid rgba(255, 255, 255, 0.35); }
 /* Keys mode, in a game that sprints: pushed to the edge, the ring lights. */
 .gs.sprints.on .ring { display: block; }
-.gs.sprint .ring { border-color: var(--warn); }
-.gs .knob { width: calc(58.8px * var(--s)); height: calc(58.8px * var(--s)); border-radius: 50%; border: 1.5px solid var(--blue); background: rgba(124, 160, 255, 0.45); }
+.gs.sprint .ring { border-color: #fff; }
+.gs .knob { width: calc(58.8px * var(--s)); height: calc(58.8px * var(--s)); border-radius: 50%; border: 1.5px solid #fff; background: rgba(255, 255, 255, 0.4); }
 .gs .tag { font-size: 11.5px; font-weight: 600; color: var(--muted); white-space: nowrap; }
 
 /* Short word on the game, at the top: never down where the thumbs are. */
@@ -517,36 +522,73 @@ body[data-mode="touch"] .float .when-touch { display: block; }
   padding: 5px 5px 5px 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: rgba(16, 26, 54, 0.96);
+  background: var(--glass);
   font-size: 13.5px;
   line-height: 1.35;
   pointer-events: auto;
 }
 .chip p { flex: 1; min-width: 0; margin: 0; }
-.chip button { flex: none; height: 34px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--key); color: var(--blue); font-weight: 600; }
+.chip button { flex: none; height: 34px; padding: 0 12px; border: 0; border-radius: 8px; background: #fff; color: #000; font-weight: 600; }
 .chip button.x { width: 32px; padding: 0; display: grid; place-items: center; background: none; color: var(--muted); }
 .chip button.x svg { width: 16px; height: 16px; }
 /* While a game is played, the bars that sit at the bottom come up here (app.js). */
 .upper .lower { position: static; }
 body[data-game] .selfie { display: none; }
 
-/* The tools fold away to the controller button and one that opens the rest. */
-.float .more-tool { display: none; }
-body[data-game] .float .more-tool { display: grid; }
-.float.open .more-tool svg { transform: rotate(180deg); }
-.game-tool[aria-pressed="true"], .pointer-tool[aria-pressed="true"] { color: var(--blue); }
+/* The tools fold to one small button, which opens them in a row and has
+   them fold again once a tool is used or a few seconds pass (app.js). The
+   pointer, while it is taken for a game's menus, stays out beside it. */
+.float .more-tool { order: 9; }
+.float.open .more-tool { background: #fff; color: #000; }
+.game-tool[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px #fff; }
 /* The pointer taken for the game's menus: its button lit, so it is plain why the game rests. */
-.pointer-tool[aria-pressed="true"] { background: var(--key-down); }
+.pointer-tool[aria-pressed="true"] { background: #fff; color: #000; }
 @media (orientation: landscape) {
   .float { z-index: 3; }
+  .float:not(.open) { padding: 2px; border-radius: 12px; }
+  .float:not(.open) > .tool:not(.more-tool):not(.pointer-tool[aria-pressed="true"]) { display: none; }
+  .float:not(.open) > .tool { width: 36px; height: 34px; }
   .upper { top: calc(52px + env(safe-area-inset-top)); width: min(52%, 28rem); }
   body[data-game] .float { left: 50%; right: auto; transform: translateX(-50%); }
-  body[data-game] .float:not(.open) > .tool:not(.game-tool):not(.more-tool):not(.pointer-tool) { display: none; }
+
+  /* While a game is played each bar over the picture folds to a small round
+     button in a row under the tools, marked with what it is about. A tap
+     opens it under the row, and it folds again by itself (app.js). A note
+     is a short pill under them. */
+  body[data-game] .upper { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; width: min(60%, 30rem); }
+  body[data-game] .chips, body[data-game] .upper .lower { display: contents; }
+  body[data-game] :is(.chip, .pass, .barred):not(.open) {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    min-height: 0;
+    padding: 0;
+    border-radius: 50%;
+  }
+  body[data-game] :is(.chip, .pass, .barred):not(.open) > * { display: none; }
+  body[data-game] :is(.chip, .pass, .barred):not(.open)::before { content: attr(data-mark); font-size: 15px; font-weight: 700; line-height: 1; }
+  body[data-game] :is(.chip, .pass, .barred).open { order: 1; flex: 1 1 100%; }
+  body[data-game] .chip.fresh:not(.open) { animation: fresh 0.5s ease-in-out 3; }
+  body[data-game] .note {
+    left: 50%;
+    right: auto;
+    top: calc(96px + env(safe-area-inset-top));
+    width: max-content;
+    max-width: min(60%, 26rem);
+    padding: 6px 14px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    transform: translateX(-50%);
+  }
 }
+/* A bar that has just folded to a button blinks, so it is seen to be there. */
+@keyframes fresh { 50% { background: #fff; color: #000; } }
 
 /* The keys a game's controls press, in the controller's settings. */
 .keylist { display: grid; gap: 4px; }
-.keyline { display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 4px 4px 4px 12px; border-radius: 10px; background: var(--base); }
+.keyline { display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 4px 4px 4px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--base); }
 .keyline span { flex: 1; min-width: 0; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .keyline span b { display: inline-block; min-width: 3.2em; font-weight: 650; }
 .keyline span small { color: var(--muted); font-size: 12.5px; }
@@ -561,7 +603,7 @@ body[data-game] .float .more-tool { display: grid; }
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  background: rgba(4, 8, 20, 0.5);
+  background: rgba(0, 0, 0, 0.6);
 }
 .sheet-body {
   width: 100%;
@@ -606,30 +648,30 @@ body[data-game] .float .more-tool { display: grid; }
 .share-text textarea::placeholder { color: var(--muted); }
 .share-text textarea:focus { outline: 0; border-color: var(--blue); }
 .share-text .key { flex: none; width: 72px; }
-.offer { display: flex; align-items: center; gap: 10px; min-height: 58px; padding: 9px 9px 9px 12px; border-radius: 11px; background: var(--base); }
+.offer { display: flex; align-items: center; gap: 10px; min-height: 58px; padding: 9px 9px 9px 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--base); }
 .offer p { flex: 1; min-width: 0; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .offer p.empty { color: var(--muted); font-size: 13px; }
 .offer .key { flex: none; padding: 0 14px; }
 .moves { list-style: none; padding: 0; display: grid; gap: 4px; }
-.move { position: relative; display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: 0 10px; padding: 8px 8px 10px 11px; border-radius: 10px; background: var(--base); overflow: hidden; }
+.move { position: relative; display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: 0 10px; padding: 8px 8px 10px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--base); overflow: hidden; }
 .move svg { grid-row: 1 / span 2; width: 18px; height: 18px; color: var(--muted); }
 .move[data-state="done"] svg { color: var(--live); }
 .move[data-state="failed"] svg { color: var(--bad); }
 .move b { grid-column: 2; font-size: 14px; font-weight: 560; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .move span { grid-column: 2; font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.move button { grid-column: 3; grid-row: 1 / span 2; height: 34px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--key); color: var(--ink); font-size: 13px; font-weight: 560; }
+.move button { grid-column: 3; grid-row: 1 / span 2; height: 34px; padding: 0 12px; border: 0; border-radius: 8px; background: #fff; color: #000; font-size: 13px; font-weight: 560; }
 
-.choice { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 2px; padding: 3px; border-radius: 11px; background: var(--base); }
+.choice { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 11px; background: var(--base); }
 .choice + .label, #screens { margin-top: 12px; }
 .choice button { height: 38px; border: 0; border-radius: 8px; background: none; color: var(--muted); font-size: 14px; font-weight: 560; white-space: nowrap; }
-.choice button[aria-checked="true"] { background: var(--key); color: var(--ink); }
+.choice button[aria-checked="true"] { background: #fff; color: #000; }
 .label { margin: 0 2px 6px; font-size: 14px; }
 .label.spaced { margin-top: 14px; }
 .help { margin: 8px 2px 0; font-size: 13px; line-height: 1.4; color: var(--muted); }
 .help.first { margin-top: 0; }
 
 /* How fast looking around goes: a slider, a step either way, and the number itself. */
-.sens { display: flex; align-items: center; gap: 6px; padding: 3px; border-radius: 11px; background: var(--base); }
+.sens { display: flex; align-items: center; gap: 6px; padding: 3px; border: 1px solid var(--line); border-radius: 11px; background: var(--base); }
 .sens .key { flex: none; width: 44px; height: 38px; font-size: 19px; }
 .sens input[type="range"] { flex: 1; min-width: 0; height: 38px; margin: 0; accent-color: var(--blue); }
 .sens input[type="text"] {
@@ -669,9 +711,10 @@ a.key { text-decoration: none; }
   border-radius: 50%;
   opacity: 0;
 }
-.ring.alt { border-color: var(--warn); }
+.ring.alt { border-color: var(--warn); border-style: dashed; }
 
 @media (prefers-reduced-motion: reduce) {
   .spinner { animation-duration: 2.4s; }
+  .chip.fresh { animation: none !important; }
   .float, .pad .hint, .controller > * { transition: none; }
 }
