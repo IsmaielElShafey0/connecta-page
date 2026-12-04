@@ -17,12 +17,16 @@ export class Pointer {
    * @param {(line: string) => boolean} with_.send  sends one control line
    * @param {() => void} [with_.moved]              called after a click or drag changed the laptop's cursor
    * @param {(fn: () => void) => void} [with_.held] runs `fn` with the armed modifier keys held down
+   * @param {() => boolean} [with_.still]           while true, the pointer is not moved at all
    */
-  constructor({ view, send, moved, held }) {
+  constructor({ view, send, moved, held, still }) {
     this.view = view;
     this.send = send;
     this.moved = moved || (() => {});
     this.held = held || ((fn) => fn());
+    // In a game whose own pointer is hidden, a pointer put somewhere is a
+    // jerk of the camera: then the phone moves it not at all (game mode).
+    this.still = still || (() => false);
     this.x = 0;
     this.y = 0;
     this.known = false;
@@ -63,6 +67,7 @@ export class Pointer {
 
   /** Puts the pointer on a laptop pixel. */
   place(x, y) {
+    if (this.still()) return;
     this.start();
     this.x = Math.min(this.view.screen.w - 1, Math.max(0, x));
     this.y = Math.min(this.view.screen.h - 1, Math.max(0, y));
@@ -93,6 +98,7 @@ export class Pointer {
     this.timer = 0;
     if (!this.dirty) return;
     this.dirty = false;
+    if (this.still()) return;
     this.sentAt = performance.now();
     this.send(`a${Math.round(this.x)},${Math.round(this.y)}`);
   }

@@ -411,6 +411,145 @@ body[data-typing] .deck { padding-bottom: 6px; }
 .float .when-touch, body[data-mode="touch"] .float .when-pad { display: none; }
 body[data-mode="touch"] .float .when-touch { display: block; }
 
+/* ------------------------------------------------------------ game mode */
+
+/* The controller over the picture (controller.js). Its parts only draw: the
+   layer under them takes every touch. It shows with the phone on its side;
+   held upright, a chip asks for the phone to be turned. */
+.controller {
+  display: none;
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  touch-action: none;
+  padding: max(6px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+  --idle: 0.4;
+  --s: 1;
+}
+@media (orientation: landscape) {
+  body[data-overlay] .controller { display: block; }
+}
+/* Nothing to play on while the picture is covered, or while typing. */
+.veil:not([hidden]) ~ .controller, body[data-typing] .controller { display: none !important; }
+.controller > * { position: absolute; left: 0; top: 0; pointer-events: none; opacity: var(--idle); transition: opacity 0.1s; }
+.controller > .on { opacity: 0.85; }
+
+.gb {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid rgba(143, 156, 192, 0.55);
+  border-radius: 50%;
+  background: rgba(24, 36, 74, 0.72);
+  color: var(--ink);
+  line-height: 1.05;
+  text-align: center;
+  overflow: hidden;
+}
+.gb.pill { border-radius: calc(12px * var(--s)); }
+.gb b { font-size: calc(18px * var(--s)); font-weight: 650; white-space: nowrap; }
+.gb.pill b, .gb.long b { font-size: calc(14px * var(--s)); }
+.gb.longer b { font-size: calc(11.5px * var(--s)); }
+/* Keys mode: what the key is thought to do in the game, small under it. */
+.gb small { max-width: 100%; padding: 1px 4px 0; font-size: calc(10px * var(--s)); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gb small:empty { display: none; }
+.gb.on { background: var(--key-down); border-color: var(--blue); }
+.controller[data-mode="pad"] .gb-a b { color: var(--live); }
+.controller[data-mode="pad"] .gb-b b { color: var(--bad); }
+.controller[data-mode="pad"] .gb-x b { color: var(--blue); }
+.controller[data-mode="pad"] .gb-y b { color: var(--warn); }
+
+/* The d-pad: four arms round an empty middle. */
+.gd i {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 33.34%;
+  height: 33.34%;
+  border: 1.5px solid rgba(143, 156, 192, 0.55);
+  border-radius: calc(8px * var(--s));
+  background: rgba(24, 36, 74, 0.72);
+}
+.gd i[data-arm="up"] { left: 33.33%; top: 0; }
+.gd i[data-arm="down"] { left: 33.33%; top: 66.66%; }
+.gd i[data-arm="left"] { left: 0; top: 33.33%; }
+.gd i[data-arm="right"] { left: 66.66%; top: 33.33%; }
+.gd i svg { width: calc(20px * var(--s)); height: calc(20px * var(--s)); color: var(--muted); }
+.gd i[data-arm="down"] svg { transform: rotate(180deg); }
+.gd i[data-arm="left"] svg { transform: rotate(-90deg); }
+.gd i[data-arm="right"] svg { transform: rotate(90deg); }
+.gd i.keyed svg { display: none; }
+.gd i b { font-size: calc(12.5px * var(--s)); font-weight: 650; white-space: nowrap; }
+.gd i.on { background: var(--key-down); border-color: var(--blue); }
+
+/* The stick: where it sat down, and where the thumb has it. */
+.gs i, .gs span { position: absolute; left: 0; top: 0; }
+.gs .base, .gs .ring { width: calc(140px * var(--s)); height: calc(140px * var(--s)); border-radius: 50%; }
+.gs .base { border: 1.5px solid rgba(143, 156, 192, 0.55); background: rgba(24, 36, 74, 0.35); }
+.gs .ring { display: none; border: 2px solid rgba(240, 178, 74, 0.35); }
+/* Keys mode, in a game that sprints: pushed to the edge, the ring lights. */
+.gs.sprints.on .ring { display: block; }
+.gs.sprint .ring { border-color: var(--warn); }
+.gs .knob { width: calc(58.8px * var(--s)); height: calc(58.8px * var(--s)); border-radius: 50%; border: 1.5px solid var(--blue); background: rgba(124, 160, 255, 0.45); }
+.gs .tag { font-size: 11.5px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+
+/* Short word on the game, at the top: never down where the thumbs are. */
+.note { z-index: 2; }
+.upper {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  z-index: 2;
+  display: grid;
+  gap: 6px;
+  width: min(calc(100% - 16px), 30rem);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.chips { display: grid; gap: 6px; }
+.chips:empty { display: none; }
+.chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 5px 5px 5px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(16, 26, 54, 0.96);
+  font-size: 13.5px;
+  line-height: 1.35;
+  pointer-events: auto;
+}
+.chip p { flex: 1; min-width: 0; margin: 0; }
+.chip button { flex: none; height: 34px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--key); color: var(--blue); font-weight: 600; }
+.chip button.x { width: 32px; padding: 0; display: grid; place-items: center; background: none; color: var(--muted); }
+.chip button.x svg { width: 16px; height: 16px; }
+/* While a game is played, the bars that sit at the bottom come up here (app.js). */
+.upper .lower { position: static; }
+body[data-game] .selfie { display: none; }
+
+/* The tools fold away to the controller button and one that opens the rest. */
+.float .more-tool { display: none; }
+body[data-game] .float .more-tool { display: grid; }
+.float.open .more-tool svg { transform: rotate(180deg); }
+.game-tool[aria-pressed="true"] { color: var(--blue); }
+@media (orientation: landscape) {
+  .float { z-index: 3; }
+  .upper { top: calc(52px + env(safe-area-inset-top)); width: min(52%, 28rem); }
+  body[data-game] .float { left: 50%; right: auto; transform: translateX(-50%); }
+  body[data-game] .float:not(.open) > .tool:not(.game-tool):not(.more-tool) { display: none; }
+}
+
+/* The keys a game's controls press, in the controller's settings. */
+.keylist { display: grid; gap: 4px; }
+.keyline { display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 4px 4px 4px 12px; border-radius: 10px; background: var(--base); }
+.keyline span { flex: 1; min-width: 0; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.keyline span b { display: inline-block; min-width: 3.2em; font-weight: 650; }
+.keyline span small { color: var(--muted); font-size: 12.5px; }
+.keyline select { flex: none; width: 9.5rem; height: 38px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--key); color: var(--ink); font: inherit; font-size: 14px; }
+
 /* -------------------------------------------------------------- sheets */
 
 .sheet {
@@ -510,5 +649,5 @@ a.key { text-decoration: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .spinner { animation-duration: 2.4s; }
-  .float, .pad .hint { transition: none; }
+  .float, .pad .hint, .controller > * { transition: none; }
 }

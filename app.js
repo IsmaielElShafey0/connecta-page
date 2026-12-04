@@ -10,6 +10,8 @@ import { Gestures } from './gestures.js';
 import { Keys, bindKeys } from './keys.js';
 import { Gauge } from './gauge.js';
 import { Share, human } from './share.js';
+import { Pad } from './pad.js';
+import { Controller, keyLabel } from './controller.js';
 
 const $ = (id) => document.getElementById(id);
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -244,7 +246,9 @@ function note(text, ms = 3200) {
 
 const keys = new Keys({ box: $('text'), send, note, host: () => hostName || 'the laptop' });
 keys.soft = settings.newline !== 'enter';
-const pointer = new Pointer({ view, send, moved: () => keys.forget(), held: (fn) => keys.held(fn) });
+// While a game is played and its pointer is hidden, the pointer stays put:
+// the game steers by the mouse, and a pointer put somewhere jerks its view.
+const pointer = new Pointer({ view, send, moved: () => keys.forget(), held: (fn) => keys.held(fn), still: () => playing() && !game.cursor });
 
 // -------------------------------------------------------------- screens
 
@@ -416,6 +420,10 @@ async function connect({ quietly = false } = {}) {
     play();
   });
   on('open', () => {
+    // Game mode starts afresh with each session: the laptop says in its
+    // greeting whether a game is in front.
+    pad.start();
+    gameReset();
     sendPicture();
     sendSound();
     sendTyping();
@@ -763,6 +771,7 @@ function onState(state) {
     const barred = !!(session && session.barred);
     session = null;
     share.attach(null);
+    gameReset();
     hasPicture = false;
     stopCamera();
     stopMic();
@@ -800,7 +809,10 @@ function closeAll() {
   clearTimeout(lostTimer);
   if (away.lookout) away.lookout.stop();
   away.lookout = null;
+  // A session that is still there ends the game as it closes (gameReset).
+  // With none, the screen filled and turned for the game is let go here.
   if (session) session.close();
+  else endGame();
   if (link) link.close();
   session = null;
   link = null;
@@ -851,15 +863,24 @@ function onLine(line) {
     }
     case 'c': {
       const [x, y, visible] = body.split(',').map(Number);
+      // Whether the laptop's own pointer shows, as against where this phone last put it.
+      game.cursor = visible !== 0;
       pointer.fromLaptop(x, y, visible !== 0);
       break;
     }
     case 'w':
       $('target').textContent = body;
+      game.title = body;
       break;
     case 'x':
       note(hostName + ' could not take that key.', 4000);
       break;
+    case 'r': {
+      // The game's rumble, from 0.9.0: both motors 0 to 255, and for how long.
+      const [large, small, ms] = body.split(',').map(Number);
+      if (playing() || pad.hasPads) pad.rumble(large, small, ms, padPrefs.buzz);
+      break;
+    }
     case '{': {
       let message;
       try { message = JSON.parse(line); } catch (_) { break; }
@@ -906,6 +927,12 @@ function onLine(line) {
         note('The laptop could not take that: ' + message.why, 5000);
       } else if (message.t === 'text' && message.on) {
         wantKeyboard();
+      } else if (message.t === 'game') {
+        onGame(message);
+      } else if (message.t === 'padstate') {
+        onPadState(message);
+      } else if (message.t === 'padprefs') {
+        onPadPrefs(message);
       }
       break;
     }
@@ -917,8 +944,11 @@ function sendPicture() {
 }
 
 // Whether the laptop should say when a tap lands in a place that takes text.
+// Not while a game is played: a keyboard that pops up over it is in the way.
 function sendTyping() {
-  send(JSON.stringify({ t: 'keyboard', auto: settings.autokey === 'on' }));
+  const auto = settings.autokey === 'on' && !playing();
+  game.typing = auto;
+  send(JSON.stringify({ t: 'keyboard', auto }));
 }
 
 // ------------------------------------------- a window that cannot be worked
@@ -1409,7 +1439,8 @@ function play() {
   screen.play().catch(() => {
     screen.muted = true;
     screen.play().catch(() => {});
-    if (settings.sound === 'on') window.addEventListener('pointerdown', play, { once: true });
+    // On the way down, so that a touch the game controller keeps to itself counts too.
+    if (settings.sound === 'on') window.addEventListener('pointerdown', play, { once: true, capture: true });
   });
 }
 
@@ -1533,7 +1564,7 @@ window.connectaKeyboard = (up) => {
 
 /** The laptop says the last tap or key landed in a place that takes text. */
 function wantKeyboard() {
-  if (settings.autokey !== 'on' || document.hidden) return;
+  if (settings.autokey !== 'on' || document.hidden || playing()) return;
   if ([...document.querySelectorAll('.sheet')].some((sheet) => !sheet.hidden)) return;
   if (document.activeElement !== text) openKeyboard();
   else if (keyboard.seen && !keyboard.up) {
@@ -1566,6 +1597,12 @@ const actions = {
       ? 'Trackpad: slide anywhere to move the pointer, tap to click.'
       : 'Touch: tap the spot you want to click. Slide to move the picture.', 2600);
   },
+  // While a game is played the tools fold away; this opens them again.
+  tools: () => {
+    const open = $('float').classList.toggle('open');
+    $('float-more').setAttribute('aria-expanded', String(open));
+    wake();
+  },
 };
 bindKeys($('stage'), keys, actions);
 
@@ -1590,6 +1627,7 @@ function openSheet(id) {
     showFacts();
   }
   if (id === 'share') showShare();
+  if (id === 'gamepad') showGameMenu();
 }
 
 for (const sheet of document.querySelectorAll('.sheet')) {
@@ -1706,6 +1744,803 @@ $('leave').addEventListener('click', () => {
 $('forget').addEventListener('click', () => {
   $('menu').hidden = true;
   unpair('');
+});
+
+// -------------------------------------------------------------- game mode
+
+// From 0.9.0 the laptop says when a game is in front (src/game), and this
+// phone becomes its controller: the controls drawn over the picture
+// (controller.js) and any controller paired to the phone, sent as one
+// (pad.js). A laptop from before says nothing of games, and none of this
+// shows: the controller button only appears once the laptop has spoken of
+// games in the session.
+
+const PAD_PREFS = { size: 1, opacity: 0.4, swap: false, look: 1, lookas: 'stick', buzz: true };
+let padPrefs = { ...PAD_PREFS };
+try { padPrefs = { ...PAD_PREFS, ...JSON.parse(store.get('padprefs', '{}')) }; } catch (_) {}
+
+const BACK_AGAIN_MS = 2500;
+// A phone touched this recently is in someone's hands: a game that comes up
+// starts on it by itself. Others are only told.
+const PLAYER_MS = 60000;
+// How long a game is played before "Not reacting?" is asked, once.
+const REACT_MS = 20000;
+
+const game = {
+  aware: false,       // the laptop has said something of games in this session
+  notice: null,       // what it last said of the game in front, while there is one
+  active: false,      // this phone plays the game: its controls go to the laptop
+  hidden: false,      // the person put the drawn controls away
+  forPad: false,      // put away because a controller paired to the phone is in use
+  cursor: false,      // whether the laptop's own pointer shows
+  title: '',          // the window in front, as the laptop names it
+  touched: -1e9,      // when this screen was last touched
+  state: null,        // the laptop's virtual controller, as it last said
+  wanted: false,      // the person just said yes to playing what is in front
+  fromPad: false,     // and said it with a controller's button
+  declined: null,     // the window a controller's button was not to play
+  asked: new Set(),   // games this phone has asked about
+  told: new Set(),    // games whose word has been shown
+  nagged: new Set(),  // games already asked "Not reacting?"
+  typing: null,       // whether the laptop was last told to open the keyboard by itself
+  sideways: false,    // the app was asked to stay on its side
+  guarded: '[]',      // where the app was last told to keep its edge gestures out
+  back: false,        // a history entry stands guard against Back (in a browser)
+  popping: false,
+  rearm: 0,
+  backAt: -1e9,
+  firstInput: 0,
+  fullAsked: false,
+  full: false,        // the page went full screen for the game
+  locked: false,      // the page was locked on its side for the game (in a browser)
+  vouched: null,      // the game this phone told the laptop is one, by playing it
+  passed: new Set(),  // games whose chip was closed here: they wait for the controller button
+  resume: null,       // the game this phone played when its session dropped
+  between: false,     // a session dropped: the next one's greeting says whether the game goes on
+  played: false,      // whether this phone was playing when last put in step (showGame)
+};
+
+// What the laptop calls a kind of game, as words.
+const KINDS = {
+  shooter: 'a shooter', 'third-person': 'a third-person game', platformer: 'a platformer',
+  racing: 'a racing game', cursor: 'a game played with the pointer', action: 'an action game',
+};
+
+/** Whether this phone is playing a game now: its controls go to the laptop. */
+function playing() {
+  return !!(game.active && game.notice && (game.notice.mode === 'pad' || game.notice.mode === 'keys'));
+}
+
+const pad = new Pad({
+  send: (line, loose) => !!(session && session.send(line, loose)),
+  shell,
+  inApp: !!appVersion,
+});
+
+/** A press, felt: the app's own tick where it has one. */
+function tick() {
+  if (!padPrefs.buzz) return;
+  if (shell && typeof shell.tick === 'function') {
+    try { shell.tick(); } catch (_) {}
+    return;
+  }
+  try { if (navigator.vibrate) navigator.vibrate(8); } catch (_) {}
+}
+
+const controller = new Controller({
+  root: $('controller'),
+  pad,
+  tick,
+  // A tap on no control clicks there only while the laptop's own pointer
+  // shows, in a menu say. While it is hidden the game steers by the mouse.
+  tap: (x, y) => { if (game.cursor) asTouch.tap(1, x, y); },
+  touched: () => {
+    $('float').classList.remove('open');
+    $('float-more').setAttribute('aria-expanded', 'false');
+  },
+});
+controller.setPrefs(padPrefs);
+controller.onlayout = guardGestures;
+
+document.addEventListener('pointerdown', () => { game.touched = performance.now(); }, true);
+
+// A controller paired to the phone was used.
+pad.onused = () => {
+  if (!game.aware || !session) return;
+  const notice = game.notice;
+  if (!notice) return askToPlay(true);
+  if (notice.mode === 'off') return;
+  if (!game.active) {
+    // Only a guess that this is a game: its chip asks first.
+    if (notice.sure) startPlaying(true);
+  } else if (!game.forPad && !game.hidden) {
+    // Played with the controller in hand: the drawn one makes way, until
+    // the controller button brings it back.
+    game.forPad = true;
+    showGame();
+  }
+};
+pad.onpads = () => {
+  // The controller in hand went away (switched off, say): the drawn one comes back.
+  if (!pad.hasPads && game.forPad) {
+    game.forPad = false;
+    showGame();
+  }
+  if (!$('gamepad').hidden) showGameMenu();
+};
+pad.onactive = () => {
+  if (game.firstInput || !game.notice) return;
+  game.firstInput = performance.now();
+  const id = game.notice.id;
+  setTimeout(() => notReacting(id), REACT_MS);
+};
+
+/** The laptop's word on the game in front. */
+function onGame(message) {
+  game.aware = true;
+  // The first word after the line came back: a game this phone was not
+  // playing then does not start by itself now.
+  const back = game.between;
+  game.between = false;
+  if (!message.on) return endGame();
+  const was = game.notice;
+  const fresh = !was || was.id !== message.id;
+  // A game starts by itself only as it comes up, or as the laptop becomes
+  // sure of it: not on every later word of it.
+  const turned = fresh || (!was.sure && !!message.sure);
+  const resume = game.resume === message.id;
+  game.resume = null;
+  game.notice = message;
+  if (fresh) {
+    game.hidden = false;
+    game.firstInput = 0;
+    for (const id of ['ask', 'player', 'noticed', 'driver', 'admin', 'cheat', 'react', 'unplugged']) unchip(id);
+    // Only a guess that this is a game: the person is asked first.
+    if (!message.sure && !game.wanted) game.active = false;
+  }
+  const name = message.name || game.title || 'The game in front';
+  const plays = message.mode === 'pad' || message.mode === 'keys';
+  if (!game.active && plays) {
+    const recent = performance.now() - game.touched < PLAYER_MS;
+    if (game.wanted) {
+      startPlaying(game.fromPad);
+    } else if (!message.sure) {
+      if (!game.asked.has(message.id)) {
+        game.asked.add(message.id);
+        chip('ask', 'Play ' + name + ' with the controller?', [
+          // Playing it tells the laptop it is a game (startPlaying).
+          ['Yes', () => startPlaying(false)],
+          ['No', () => send(JSON.stringify({ t: 'isgame', on: false }))],
+        ]);
+      }
+    } else if (game.passed.has(message.id)) {
+      // Its chip was closed here: it waits for the controller button.
+    } else if (turned && (back ? resume : recent || pad.hasPads || resume)) {
+      startPlaying(!recent && pad.hasPads);
+    } else if (!game.asked.has(message.id)) {
+      game.asked.add(message.id);
+      chip('player', name + ' is in front on the laptop. Play it from this phone?', [['Play', () => startPlaying(false)]]);
+    }
+  }
+  game.wanted = false;
+  if (playing()) tellAboutGame(message);
+  showGame();
+  if (!$('gamepad').hidden) showGameMenu();
+}
+
+/** This phone plays the game in front. `forPad`: with a controller paired to it, not the drawn one. */
+function startPlaying(forPad = false) {
+  game.active = true;
+  game.hidden = false;
+  game.forPad = forPad && pad.hasPads;
+  if (game.notice) game.passed.delete(game.notice.id);
+  for (const id of ['ask', 'player', 'use']) unchip(id);
+  vouch();
+  if (playing()) tellAboutGame(game.notice);
+  showGame();
+}
+
+/**
+ * This phone plays a game the laptop only guessed at: the laptop is told it
+ * is one, as the chip's Yes tells it, for it takes the controls of a game
+ * only once it is sure of it. Once for each game.
+ */
+function vouch() {
+  const notice = game.notice;
+  if (!notice || notice.sure || game.vouched === notice.id) return;
+  // Only once it has gone: a word lost with the line is said again next time.
+  if (send(JSON.stringify({ t: 'isgame', on: true }))) game.vouched = notice.id;
+}
+
+// The chips of the game in front, which go with it.
+const GAME_CHIPS = ['ask', 'player', 'noticed', 'driver', 'admin', 'cheat', 'react', 'busy', 'unplugged'];
+
+/** What is known of the game in front goes, and the controls with it. */
+function dropGame() {
+  game.notice = null;
+  game.active = false;
+  game.hidden = false;
+  game.forPad = false;
+  game.vouched = null;
+  game.firstInput = 0;
+  for (const id of GAME_CHIPS) unchip(id);
+}
+
+/** Game mode is over: the controls go away, and nothing is left held. */
+function endGame() {
+  dropGame();
+  game.fullAsked = false;
+  game.vouched = null;
+  game.resume = null;
+  game.between = false;
+  game.passed.clear();
+  for (const id of ['upright', 'full']) unchip(id);
+  chipsShut.clear();
+  if (game.full && document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
+  if (game.full || game.locked) try { screen.orientation.unlock(); } catch (_) {}
+  game.full = game.locked = false;
+  showGame();
+  if (!$('gamepad').hidden) showGameMenu();
+}
+
+/**
+ * A new session, or none: the laptop says again in its greeting where things
+ * stand, and ends game mode there if the game has gone. Until then the page
+ * stays as it was set up to play: full screen, on its side, with the chips
+ * that were closed kept closed. Leaving or unpairing ends game mode here.
+ */
+function gameReset() {
+  game.aware = false;
+  game.state = null;
+  game.cursor = false;
+  game.wanted = false;
+  // The keyboard's setting goes in the greeting (see connect).
+  game.typing = null;
+  unchip('use');
+  if (leaving) return endGame();
+  if (playing()) game.resume = game.notice.id;
+  // Between two sessions of a game, not before the first one.
+  if (game.notice) game.between = true;
+  // Asked to fill the screen and not yet answered: asked again.
+  if (chipsOn.has('full')) game.fullAsked = false;
+  dropGame();
+  showGame();
+  if (!$('gamepad').hidden) showGameMenu();
+}
+
+/** Asks whether the window in front is a game to play with the controller. */
+function askToPlay(fromPad) {
+  const title = game.title;
+  // A controller's every press would ask again: once is enough, and a no or a close holds.
+  if (fromPad && (game.declined === title || chipsOn.has('use') || chipsShut.has('use'))) return;
+  chip('use', 'Use the controller for ' + (title || 'the window in front') + '?', [
+    ['Yes', () => {
+      game.wanted = true;
+      game.fromPad = fromPad;
+      send(JSON.stringify({ t: 'isgame', on: true }));
+    }],
+    ['No', () => { game.declined = title; }],
+  ]);
+}
+
+/** What there is to know about a game, once for each, as it starts. */
+function tellAboutGame(m) {
+  if (game.told.has(m.id)) return;
+  game.told.add(m.id);
+  const name = m.name || game.title || 'This game';
+  const credit = m.facts === 'PCGamingWiki' ? ' Facts from PCGamingWiki.' : '';
+  if (m.mode === 'pad') chip('noticed', name + ' plays with the controller.' + credit, [], 6000);
+  else chip('noticed', name + ' plays with keys, set up for ' + (KINDS[m.kind] || 'a game') + '. Hold the controller button to change them.' + credit, [], 9000);
+  if (m.driver === false && (m.mode === 'pad' || m.pad === 'full' || m.pad === 'partial')) {
+    chip('driver', 'Controller mode needs a driver on the laptop. At the laptop, open the tray menu and choose Get the controller driver.', [], 15000);
+  }
+  // Windows drops keys and clicks sent into a game run as administrator. A plugged-in controller is a device, and still works.
+  if (m.barred && !(m.mode === 'pad' && game.state && game.state.plugged) && $('barred').hidden) {
+    const could = m.mode === 'keys' && m.pad !== 'none' && m.driver !== false;
+    chip('admin', name + ' runs as administrator, so keys and clicks from the phone do not reach it.' + (could ? ' Controller mode does.' : ''),
+      could ? [['Controller', () => setGameMode('pad')]] : [], 15000);
+  }
+  if (m.anticheat) {
+    let seen = [];
+    try { seen = JSON.parse(store.get('cheatTold', '[]')); } catch (_) {}
+    if (!seen.includes(m.id)) {
+      store.set('cheatTold', JSON.stringify([...seen, m.id].slice(-50)));
+      chip('cheat', name + ' has ' + m.anticheat + ', which may not take input from the phone.', [], 10000);
+    }
+  }
+}
+
+/** Some while into a game whose controller support is not sure: the other way may work better. */
+function notReacting(id) {
+  const m = game.notice;
+  if (!playing() || !m || m.id !== id || game.nagged.has(id)) return;
+  game.nagged.add(id);
+  if (m.mode === 'pad' && m.pad !== 'full') {
+    chip('react', 'Not reacting? Switch to keys.', [['Switch', () => setGameMode('keys')]], 12000);
+  } else if (m.mode === 'keys' && (m.pad === 'full' || m.pad === 'partial') && m.driver !== false) {
+    chip('react', 'Not reacting? Switch to the controller.', [['Switch', () => setGameMode('pad')]], 12000);
+  }
+}
+
+// Why the laptop's virtual controller is not plugged in, as the laptop says
+// it: a word for what was chosen, or the error it met. "keys" is the game's
+// mode and needs no words; "off" is the person's Unplug.
+const WHY_CHOSEN = new Map([['keys', ''], ['off', 'Unplugged.']]);
+
+/** The words for why the controller is not plugged in, if any are needed. */
+function whyWords(why) {
+  if (!why) return '';
+  if (WHY_CHOSEN.has(why)) return WHY_CHOSEN.get(why);
+  // A driver that is missing has a sentence of its own (aboutGame).
+  if (why === 'driver' && game.notice && game.notice.driver === false) return '';
+  return 'The laptop could not plug in the controller.';
+}
+
+/** The laptop's virtual controller: plugged in or not, or the keys taken by another phone. */
+function onPadState(message) {
+  game.aware = true;
+  if (message.keys === 'busy') {
+    chip('busy', 'Another phone is pressing the keys for this game. Only one at a time can.', [], 8000);
+  } else {
+    game.state = message;
+    if (message.plugged) unchip('unplugged');
+    else if (message.why && !WHY_CHOSEN.has(message.why) && playing() && game.notice.mode === 'pad') {
+      chip('unplugged', 'The laptop could not plug in the controller.', [], 10000);
+    }
+  }
+  showGame();
+  if (!$('gamepad').hidden) showGameMenu();
+}
+
+/** How this device's controls look and behave, as the laptop keeps them for it. */
+function onPadPrefs(message) {
+  game.aware = true;
+  const next = { ...padPrefs };
+  for (const name of Object.keys(PAD_PREFS)) {
+    if (typeof message[name] === typeof PAD_PREFS[name]) next[name] = message[name];
+  }
+  padPrefs = next;
+  store.set('padprefs', JSON.stringify(padPrefs));
+  controller.setPrefs(padPrefs);
+  showGame();
+  if (!$('gamepad').hidden) showGameMenu();
+}
+
+/** Puts everything in step with where the game stands. */
+function showGame() {
+  const on = playing();
+  // Play starting with the phone keyboard up (a game started by typing its
+  // name, say): the keyboard goes, or the controller would not show.
+  if (on && !game.played && document.activeElement === text) closeKeyboard();
+  game.played = on;
+  const overlay = on && !game.hidden && !game.forPad;
+  if (on) document.body.dataset.game = game.notice.mode;
+  else delete document.body.dataset.game;
+  if (overlay) document.body.dataset.overlay = '';
+  else delete document.body.dataset.overlay;
+  for (const tool of [$('game-tool'), $('game-head')]) {
+    tool.hidden = !game.aware;
+    tool.setAttribute('aria-pressed', String(overlay));
+  }
+  $('game-entry').hidden = !game.aware;
+  if (!on) {
+    $('float').classList.remove('open');
+    $('float-more').setAttribute('aria-expanded', 'false');
+  }
+  // The bars at the bottom of the picture come up, out of the thumbs' way.
+  const lower = document.querySelector('.lower');
+  if (on && lower.parentElement !== $('upper')) $('upper').append(lower);
+  else if (!on && lower.parentElement === $('upper')) $('viewport').insertBefore(lower, $('selfie'));
+  if (game.notice) {
+    const { mode, keys, labels, kind } = game.notice;
+    controller.label({ mode, keys, labels, kind });
+  }
+  if (overlay !== controller.shown) {
+    controller.setShown(overlay);
+    if (!overlay && on) pad.settle();
+  }
+  pad.setOn(on && !!session);
+  if (session && game.typing !== null && game.typing !== (settings.autokey === 'on' && !on)) sendTyping();
+  stayOnSide();
+  guardBack(on);
+  guardGestures();
+  showGameChips(on);
+}
+
+/** The chips that hang on how the phone is held and where the page runs. */
+function showGameChips(on) {
+  if (on && !sideways.matches && !chipsShut.has('upright')) {
+    chip('upright', 'Turn the phone on its side to play.', canTurn() ? [['Play sideways', playSideways]] : []);
+  } else {
+    unchip('upright');
+  }
+  // A browser fills the screen, and stays on its side, only when a tap asks.
+  if (on && canFill() && !document.fullscreenElement && !game.fullAsked) {
+    game.fullAsked = true;
+    chip('full', 'Fill the screen while you play.', [['Play', fillScreen]]);
+  } else if (!on || document.fullscreenElement) {
+    unchip('full');
+  }
+  // The laptop's own page, over plain http, cannot reach a controller
+  // paired to the phone. Said once.
+  if (on && !appVersion && !pad.browser && store.get('padHttp', '') !== 'told') {
+    store.set('padHttp', 'told');
+    note('For a controller paired to this phone, use the Connecta app or the https page.', 6000);
+  }
+}
+
+/** Whether this page can fill the screen: in a browser that lets it. */
+function canFill() {
+  return !appVersion && !!document.fullscreenEnabled && !!document.documentElement.requestFullscreen;
+}
+
+/** Whether the page can turn the phone on its side itself, from a tap. */
+function canTurn() {
+  if (shell) return typeof shell.landscape === 'function';
+  return canFill() || !!(screen.orientation && typeof screen.orientation.lock === 'function');
+}
+
+/**
+ * The phone held upright turns on its side from a tap. The app has Android
+ * turn it, which it does even with auto-rotate off. A browser turns a page
+ * only while it fills the screen, and fills it only from a tap.
+ */
+function playSideways() {
+  if (shell) {
+    if (typeof shell.landscape !== 'function') return;
+    game.sideways = true;
+    try { shell.landscape(true); } catch (_) {}
+    return;
+  }
+  if (!document.fullscreenElement && canFill()) return fillScreen();
+  try {
+    Promise.resolve(screen.orientation.lock('landscape')).then(() => { game.locked = true; }).catch(() => {});
+  } catch (_) {}
+}
+
+function fillScreen() {
+  const page = document.documentElement;
+  try {
+    Promise.resolve(page.requestFullscreen({ navigationUI: 'hide' }))
+      .then(() => {
+        game.full = true;
+        return screen.orientation && screen.orientation.lock ? screen.orientation.lock('landscape') : null;
+      })
+      .catch(() => {});
+  } catch (_) {}
+}
+document.addEventListener('fullscreenchange', () => { if (document.fullscreenElement) unchip('full'); });
+
+/** In the app: once the phone has been turned on its side to play, it stays so until the game is over. */
+function stayOnSide() {
+  if (!shell || typeof shell.landscape !== 'function') return;
+  const on = playing();
+  if (on && sideways.matches && !game.sideways) {
+    game.sideways = true;
+    try { shell.landscape(true); } catch (_) {}
+  } else if (!on && game.sideways && !game.between) {
+    // Let go once play is over, but not while a session is down: the next
+    // one's greeting says whether the game goes on.
+    game.sideways = false;
+    try { shell.landscape(false); } catch (_) {}
+  }
+}
+
+/** In the app: Android's edge swipes stay out of where the stick sits down. */
+function guardGestures() {
+  if (!shell || typeof shell.gestureGuard !== 'function') return;
+  const rects = JSON.stringify(controller.guardRects());
+  if (rects === game.guarded) return;
+  game.guarded = rects;
+  try { shell.gestureGuard(rects); } catch (_) {}
+}
+
+/** In a browser: an entry in the history stands between Back and leaving the page. */
+function guardBack(on) {
+  if (appVersion) return;
+  if (on && !game.back) {
+    game.back = true;
+    try { history.pushState({ connectaGame: true }, ''); } catch (_) {}
+  } else if (!on && game.back) {
+    game.back = false;
+    clearTimeout(game.rearm);
+    if (history.state && history.state.connectaGame) {
+      game.popping = true;
+      history.back();
+    }
+  }
+}
+addEventListener('popstate', () => {
+  if (game.popping) {
+    game.popping = false;
+    return;
+  }
+  if (!game.back) return;
+  game.back = false;
+  if (!playing()) return;
+  // This Back used the guard up: the next one leaves. Unless it does not come.
+  note('Back again to leave.', BACK_AGAIN_MS);
+  clearTimeout(game.rearm);
+  game.rearm = setTimeout(() => { if (playing()) guardBack(true); }, BACK_AGAIN_MS);
+});
+
+// Whatever was held is let go when the page is put aside or turned: the
+// laptop hears of it on the line that is sure to arrive.
+function letGo() {
+  controller.drop();
+  pad.dropPads();
+  pad.settle();
+}
+addEventListener('blur', letGo);
+addEventListener('pagehide', letGo);
+document.addEventListener('visibilitychange', () => { if (document.hidden) letGo(); });
+sideways.addEventListener('change', () => {
+  controller.drop();
+  pad.settle();
+  showGame();
+});
+
+// ------------------------------------------------- the controller button
+
+function gameTap() {
+  wake();
+  const notice = game.notice;
+  if (!notice) return askToPlay(false);
+  if (notice.mode === 'off') return openSheet('gamepad');
+  if (!playing()) return startPlaying(false);
+  // Shown: put away. Put away (by hand, or for a controller in hand): shown.
+  if (game.hidden || game.forPad) game.hidden = game.forPad = false;
+  else game.hidden = true;
+  showGame();
+}
+
+/** A tap on the button does one thing, a finger held on it another. */
+function holdable(button, tap, hold) {
+  let timer = 0;
+  let held = false;
+  button.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    held = false;
+    button.classList.add('down');
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      held = true;
+      button.classList.remove('down');
+      try { if (navigator.vibrate) navigator.vibrate(12); } catch (_) {}
+      hold();
+    }, 500);
+  });
+  button.addEventListener('pointerup', () => {
+    clearTimeout(timer);
+    if (!held && button.classList.contains('down')) tap();
+    button.classList.remove('down');
+  });
+  for (const end of ['pointercancel', 'pointerleave']) {
+    button.addEventListener(end, () => {
+      clearTimeout(timer);
+      button.classList.remove('down');
+    });
+  }
+  // Keep the tap from taking focus, which would close the phone keyboard.
+  button.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
+  button.addEventListener('mousedown', (e) => e.preventDefault());
+  button.addEventListener('contextmenu', (e) => e.preventDefault());
+  button.addEventListener('click', (e) => { if (e.detail === 0) tap(); });
+}
+for (const tool of [$('game-tool'), $('game-head')]) holdable(tool, gameTap, () => openSheet('gamepad'));
+$('game-entry-open').addEventListener('click', () => {
+  $('menu').hidden = true;
+  openSheet('gamepad');
+});
+
+// ---------------------------------------------------------------- chips
+
+// Short word on the game at the top of the picture, each with what can be
+// done about it. One of each kind at a time.
+const chipsOn = new Map();
+// Those the person closed, not to come back by themselves in this game.
+const chipsShut = new Set();
+const SHUT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+
+function chip(id, words, actions = [], ms = 0) {
+  let el = chipsOn.get(id);
+  if (!el) {
+    el = document.createElement('div');
+    el.className = 'chip';
+    el.dataset.chip = id;
+    $('chips').append(el);
+    chipsOn.set(id, el);
+  }
+  const p = document.createElement('p');
+  p.textContent = words;
+  const buttons = actions.map(([label, act]) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    button.addEventListener('click', () => {
+      unchip(id);
+      if (act) act();
+    });
+    return button;
+  });
+  const shut = document.createElement('button');
+  shut.type = 'button';
+  shut.className = 'x';
+  shut.setAttribute('aria-label', 'Dismiss');
+  shut.innerHTML = SHUT;
+  shut.addEventListener('click', () => {
+    chipsShut.add(id);
+    // Not to be played from here, until the controller button says it is.
+    if ((id === 'player' || id === 'ask') && game.notice) game.passed.add(game.notice.id);
+    unchip(id);
+  });
+  el.replaceChildren(p, ...buttons, shut);
+  clearTimeout(el.timer);
+  if (ms) el.timer = setTimeout(() => unchip(id), ms);
+}
+
+function unchip(id) {
+  const el = chipsOn.get(id);
+  if (!el) return;
+  clearTimeout(el.timer);
+  el.remove();
+  chipsOn.delete(id);
+}
+// A touch on a chip is the chip's, not a touch on the picture under it.
+$('chips').addEventListener('pointerdown', (e) => e.stopPropagation());
+
+// ------------------------------------------------- the controller's settings
+
+// The keys a control can be given in keys mode: those the laptop knows.
+const KEY_NAMES = [
+  ['', 'Nothing'], ['space', 'Space'], ['e', 'E'], ['shift', 'Shift'], ['ctrl', 'Ctrl'], ['alt', 'Alt'], ['tab', 'Tab'], ['esc', 'Esc'], ['enter', 'Enter'],
+  ['backspace', 'Backspace'], ['up', 'Arrow up'], ['down', 'Arrow down'], ['left', 'Arrow left'], ['right', 'Arrow right'],
+  ['mouse1', 'Left click'], ['mouse2', 'Right click'], ['mouse3', 'Middle click'], ['mouse4', 'Mouse button 4'], ['mouse5', 'Mouse button 5'],
+  ['wheelup', 'Wheel up'], ['wheeldown', 'Wheel down'],
+  ...'abcdfghijklmnopqrstuvwxyz'.split('').map((k) => [k, k.toUpperCase()]),
+  ...'1234567890'.split('').map((k) => [k, k]),
+  ...Array.from({ length: 12 }, (_, n) => ['f' + (n + 1), 'F' + (n + 1)]),
+];
+const STICK_NAMES = {
+  ls: [['wasd', 'W A S D'], ['arrows', 'Arrow keys'], ['ad', 'A and D, to steer'], ['none', 'Nothing']],
+  rs: [['mouse', 'The mouse'], ['none', 'Nothing']],
+};
+const KEY_CONTROLS = [
+  ['a', 'A'], ['b', 'B'], ['x', 'X'], ['y', 'Y'], ['lb', 'LB'], ['rb', 'RB'], ['lt', 'LT'], ['rt', 'RT'], ['l3', 'L3'], ['r3', 'R3'],
+  ['back', 'Back'], ['start', 'Start'], ['up', 'Up'], ['down', 'Down'], ['left', 'Left'], ['right', 'Right'], ['ls', 'Stick'], ['rs', 'Look area'],
+];
+const keyRows = new Map();
+
+function showGameMenu() {
+  const notice = game.notice;
+  $('game-name').textContent = notice ? notice.name || game.title || 'The game in front' : 'Game controller';
+  $('game-about').textContent = aboutGame(notice);
+  $('game-play').hidden = !notice;
+  $('game-not').hidden = !notice;
+  // While a game is played with the controller, choosing Keys or Off is how
+  // to unplug it: Unplug there would leave the controls with nothing to drive.
+  $('pad-unplug').hidden = !(game.state && game.state.plugged) || (playing() && notice.mode === 'pad');
+  // With no driver on the laptop, controller mode would leave the controls dead.
+  const noDriver = !!notice && notice.driver === false && notice.mode !== 'pad';
+  $('gamepad').querySelector('[data-gamemode] [data-value="pad"]').hidden = noDriver;
+  $('game-keys').hidden = !(notice && notice.mode === 'keys');
+  $('pad-lookas').hidden = !!(notice && notice.mode === 'keys');
+  for (const group of $('gamepad').querySelectorAll('.choice')) {
+    const name = group.dataset.padpref;
+    const current = name ? String(padPrefs[name]) : notice ? notice.mode : '';
+    for (const option of group.children) option.setAttribute('aria-checked', String(option.dataset.value === current));
+  }
+  if (notice && notice.mode === 'keys') showKeyList(notice);
+  const names = pad.padNames;
+  $('pad-help').textContent = names.length
+    ? names.join(', ') + (names.length === 1 ? ' plays' : ' play') + ' as well. Its buttons put the drawn controls away, and the controller button brings them back.'
+    : pad.browser || appVersion
+      ? 'A controller paired to this phone works as well.' + (appVersion ? '' : ' Press one of its buttons for this page to see it.')
+      : 'For a controller paired to this phone, use the Connecta app or the https page.';
+}
+
+function aboutGame(notice) {
+  if (!notice) {
+    return 'No game is in front on the laptop. When one is, this phone becomes its controller. ' +
+      'To use it for the window in front anyway, tap the controller button.';
+  }
+  const support = {
+    full: 'The game takes a controller.', partial: 'The game takes a controller for some of it.',
+    none: 'The game is not known to take a controller.', unknown: 'Whether the game takes a controller is not known.',
+  }[notice.pad] || '';
+  const credit = notice.facts ? ' Facts from ' + notice.facts + '.' : '';
+  const how = notice.mode === 'pad' ? ' The laptop sees an Xbox controller.'
+    : notice.mode === 'keys' ? ' The controls press keys and move the mouse on the laptop, set up for ' + (KINDS[notice.kind] || 'a game') + '.'
+      : ' The controls are off for this game, and touches act on the picture as usual.';
+  const state = game.state;
+  const why = state && !state.plugged ? whyWords(state.why) : '';
+  const plugged = state && state.plugged ? ' Plugged in as player ' + (state.player || 1) + '.' : why ? ' ' + why : '';
+  const driver = notice.driver === false
+    ? ' Controller mode needs a driver on the laptop. At the laptop, open the tray menu and choose Get the controller driver.' : '';
+  return (support + credit + how + plugged + driver).trim();
+}
+
+function showKeyList(notice) {
+  const keys = notice.keys || {};
+  const labels = notice.labels || {};
+  for (const [control, name] of KEY_CONTROLS) {
+    let row = keyRows.get(control);
+    if (!row) {
+      row = document.createElement('label');
+      row.className = 'keyline';
+      row.innerHTML = '<span><b></b> <small></small></span><select></select>';
+      row.querySelector('b').textContent = name;
+      const select = row.querySelector('select');
+      for (const [value, words] of STICK_NAMES[control] || KEY_NAMES) select.add(new Option(words, value));
+      select.addEventListener('change', () => setGameKey(control, select.value));
+      $('keylist').append(row);
+      keyRows.set(control, row);
+    }
+    const select = row.querySelector('select');
+    const current = String(keys[control] ?? (control === 'ls' ? 'wasd' : control === 'rs' ? 'mouse' : ''));
+    if (![...select.options].some((option) => option.value === current)) select.add(new Option(keyLabel(current), current));
+    // Not while it is being chosen.
+    if (document.activeElement !== select) select.value = current;
+    row.querySelector('small').textContent = labels[control] || '';
+  }
+}
+
+function setGameMode(mode) {
+  const notice = game.notice;
+  if (!notice) return;
+  send(JSON.stringify({ t: 'gamemode', id: notice.id, mode }));
+  // As the laptop will say it is, so that it shows at once.
+  notice.mode = mode;
+  if (mode !== 'off') {
+    game.active = true;
+    game.hidden = false;
+    game.passed.delete(notice.id);
+    for (const id of ['ask', 'player']) unchip(id);
+    vouch();
+  }
+  showGame();
+  if (!$('gamepad').hidden) showGameMenu();
+}
+
+/**
+ * Sets the key one control presses in keys mode. The whole set goes, so the
+ * laptop keeps what this phone shows however it stores them.
+ */
+function setGameKey(control, key) {
+  const notice = game.notice;
+  if (!notice) return;
+  notice.keys = { ...(notice.keys || {}), [control]: key };
+  send(JSON.stringify({ t: 'gamekeys', id: notice.id, keys: notice.keys }));
+  showGame();
+}
+
+function setPadPref(name, raw) {
+  const kind = typeof PAD_PREFS[name];
+  const value = kind === 'number' ? Number(raw) : kind === 'boolean' ? raw === 'true' : raw;
+  padPrefs = { ...padPrefs, [name]: value };
+  store.set('padprefs', JSON.stringify(padPrefs));
+  controller.setPrefs(padPrefs);
+  send(JSON.stringify({ t: 'padprefs', ...padPrefs }));
+  showGameMenu();
+}
+
+$('gamepad').addEventListener('click', (e) => {
+  const option = e.target.closest('.choice button[data-value]');
+  if (!option) return;
+  const group = option.parentElement;
+  if ('padpref' in group.dataset) setPadPref(group.dataset.padpref, option.dataset.value);
+  else if ('gamemode' in group.dataset) setGameMode(option.dataset.value);
+});
+$('game-not').addEventListener('click', () => {
+  $('gamepad').hidden = true;
+  if (!game.notice) return;
+  send(JSON.stringify({ t: 'isgame', on: false }));
+  endGame();
+});
+$('pad-unplug').addEventListener('click', () => {
+  send(JSON.stringify({ t: 'pad', on: false }));
+  game.state = { plugged: false };
+  showGameMenu();
 });
 
 // ---------------------------------------------------------------- pairing
@@ -2152,11 +2987,20 @@ $('pass-close').addEventListener('click', () => {
 });
 
 // The app's back button closes whatever is open here. True if something was.
+// While a game is played, Back is easily pressed by a thumb on its way
+// somewhere: it takes a second one, soon after, to leave.
 window.connectaBack = () => {
   for (const sheet of document.querySelectorAll('.sheet')) {
     if (!sheet.hidden) { sheet.hidden = true; return true; }
   }
   if (document.activeElement === text) { text.blur(); return true; }
+  if (playing()) {
+    const now = performance.now();
+    if (now - game.backAt < BACK_AGAIN_MS) return false;
+    game.backAt = now;
+    note('Back again to leave.', BACK_AGAIN_MS);
+    return true;
+  }
   return false;
 };
 
@@ -2251,7 +3095,29 @@ if (visible) {
 }
 
 // For looking at the page's state from the developer console and from tests.
-window.connecta = { view, pointer, keys, settings, share, gauge, away, awayWaits: AWAY_WAITS, get session() { return session; }, get link() { return link; } };
+window.connecta = {
+  view, pointer, keys, settings, share, gauge, away, awayWaits: AWAY_WAITS, pad, controller,
+  get session() { return session; }, get link() { return link; },
+  get game() { return game; }, get padPrefs() { return padPrefs; },
+};
+
+// tools/test_controller.mjs plays the laptop's part with a session of its
+// own, which only a page opened with ?test takes.
+if (asked.has('test')) {
+  window.connecta.test = {
+    line: onLine,
+    start(fake) {
+      session = fake;
+      pad.start();
+      gameReset();
+      show('stage');
+      setStatus('connected');
+      hasPicture = true;
+      unveil();
+      sendTyping();
+    },
+  };
+}
 
 /**
  * A link came for another laptop than the one this device listens to (see
