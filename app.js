@@ -12,6 +12,7 @@ import { Gauge } from './gauge.js';
 import { Share, human } from './share.js';
 import { Pad } from './pad.js';
 import { Controller, keyLabel } from './controller.js';
+import { PadPointer } from './padpointer.js';
 
 const $ = (id) => document.getElementById(id);
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -248,7 +249,13 @@ const keys = new Keys({ box: $('text'), send, note, host: () => hostName || 'the
 keys.soft = settings.newline !== 'enter';
 // While a game is played and its pointer is hidden, the pointer stays put:
 // the game steers by the mouse, and a pointer put somewhere jerks its view.
-const pointer = new Pointer({ view, send, moved: () => keys.forget(), held: (fn) => keys.held(fn), still: () => playing() && !game.cursor });
+const pointer = new Pointer({
+  view, send, moved: () => keys.forget(), held: (fn) => keys.held(fn),
+  // In a game the phone leaves the pointer alone while the game hides it,
+  // unless the person took it for the game's menus (setPointerMode).
+  still: () => playing() && !game.cursor && !game.pointer,
+  shown: () => game.pointer,
+});
 
 // -------------------------------------------------------------- screens
 
@@ -1597,6 +1604,8 @@ const actions = {
       ? 'Trackpad: slide anywhere to move the pointer, tap to click.'
       : 'Touch: tap the spot you want to click. Slide to move the picture.', 2600);
   },
+  // A game's menu that wants the pointer: the game rests while it is taken.
+  pointer: () => setPointerMode(!game.pointer),
   // While a game is played the tools fold away; this opens them again.
   tools: () => {
     const open = $('float').classList.toggle('open');
@@ -1773,6 +1782,7 @@ const game = {
   hidden: false,      // the person put the drawn controls away
   forPad: false,      // put away because a controller paired to the phone is in use
   cursor: false,      // whether the laptop's own pointer shows
+  pointer: false,     // the person took the pointer for the game's menus: the game rests (from 0.9.1)
   title: '',          // the window in front, as the laptop names it
   touched: -1e9,      // when this screen was last touched
   state: null,        // the laptop's virtual controller, as it last said
@@ -1816,6 +1826,12 @@ const pad = new Pad({
   shell,
   inApp: !!appVersion,
 });
+
+// A controller paired to the phone, while the pointer is taken for a game's menus.
+const padPointer = new PadPointer({ pointer, view, key: (name) => keys.press(name, true) });
+pad.onstate = (state) => padPointer.feed(state);
+// Its own button (PlayStation, Xbox) takes the pointer and gives it back.
+pad.onguide = () => { if (playing()) setPointerMode(!game.pointer); };
 
 /** A press, felt: the app's own tick where it has one. */
 function tick() {
@@ -1893,8 +1909,10 @@ function onGame(message) {
   game.notice = message;
   if (fresh) {
     game.hidden = false;
+    // The pointer was taken for the last game's menus, not this one's.
+    game.pointer = false;
     game.firstInput = 0;
-    for (const id of ['ask', 'player', 'noticed', 'driver', 'admin', 'cheat', 'react', 'unplugged']) unchip(id);
+    for (const id of ['ask', 'player', 'noticed', 'driver', 'admin', 'cheat', 'react', 'unplugged', 'pointer']) unchip(id);
     // Only a guess that this is a game: the person is asked first.
     if (!message.sure && !game.wanted) game.active = false;
   }
@@ -1953,7 +1971,7 @@ function vouch() {
 }
 
 // The chips of the game in front, which go with it.
-const GAME_CHIPS = ['ask', 'player', 'noticed', 'driver', 'admin', 'cheat', 'react', 'busy', 'unplugged'];
+const GAME_CHIPS = ['ask', 'player', 'noticed', 'driver', 'admin', 'cheat', 'react', 'busy', 'unplugged', 'pointer'];
 
 /** What is known of the game in front goes, and the controls with it. */
 function dropGame() {
@@ -1961,6 +1979,7 @@ function dropGame() {
   game.active = false;
   game.hidden = false;
   game.forPad = false;
+  game.pointer = false;
   game.vouched = null;
   game.firstInput = 0;
   for (const id of GAME_CHIPS) unchip(id);
@@ -2113,7 +2132,9 @@ function showGame() {
   // name, say): the keyboard goes, or the controller would not show.
   if (on && !game.played && document.activeElement === text) closeKeyboard();
   game.played = on;
-  const overlay = on && !game.hidden && !game.forPad;
+  if (!on) game.pointer = false;
+  const pointing = on && game.pointer;
+  const overlay = on && !game.hidden && !game.forPad && !pointing;
   if (on) document.body.dataset.game = game.notice.mode;
   else delete document.body.dataset.game;
   if (overlay) document.body.dataset.overlay = '';
@@ -2122,6 +2143,11 @@ function showGame() {
     tool.hidden = !game.aware;
     tool.setAttribute('aria-pressed', String(overlay));
   }
+  for (const tool of [$('pointer-tool'), $('pointer-head')]) {
+    tool.hidden = !on;
+    tool.setAttribute('aria-pressed', String(pointing));
+  }
+  if (!pointing) unchip('pointer');
   $('game-entry').hidden = !game.aware;
   if (!on) {
     $('float').classList.remove('open');
@@ -2139,7 +2165,11 @@ function showGame() {
     controller.setShown(overlay);
     if (!overlay && on) pad.settle();
   }
-  pad.setOn(on && !!session);
+  // While the pointer is taken the game hears that everything is let go,
+  // and then nothing until it is given back.
+  pad.setOn(on && !!session && !pointing);
+  padPointer.setOn(pointing && !!session, pad.state);
+  pointer.redraw();
   if (session && game.typing !== null && game.typing !== (settings.autokey === 'on' && !on)) sendTyping();
   stayOnSide();
   guardBack(on);
@@ -2288,6 +2318,11 @@ function gameTap() {
   if (!notice) return askToPlay(false);
   if (notice.mode === 'off') return openSheet('gamepad');
   if (!playing()) return startPlaying(false);
+  // The pointer taken: back to the game, with the controls showing.
+  if (game.pointer) {
+    game.hidden = game.forPad = false;
+    return setPointerMode(false);
+  }
   // Shown: put away. Put away (by hand, or for a controller in hand): shown.
   if (game.hidden || game.forPad) game.hidden = game.forPad = false;
   else game.hidden = true;
@@ -2328,6 +2363,27 @@ function holdable(button, tap, hold) {
   button.addEventListener('click', (e) => { if (e.detail === 0) tap(); });
 }
 for (const tool of [$('game-tool'), $('game-head')]) holdable(tool, gameTap, () => openSheet('gamepad'));
+
+// ------------------------------------------------ the pointer, in a game
+
+/**
+ * A menu in a game that wants the pointer while the game hides the laptop's
+ * own (one the game draws itself, say). The pointer button, or a paired
+ * controller's PlayStation or Xbox button, gives the touches and that
+ * controller to the laptop's pointer (padpointer.js). The game hears that
+ * everything was let go, then nothing until the same again gives them back.
+ */
+function setPointerMode(on) {
+  on = !!on && playing();
+  if (on === game.pointer) return;
+  game.pointer = on;
+  if (on) {
+    chip('pointer', 'Touches move the laptop\'s pointer now, for the game\'s menus.' +
+      (pad.hasPads ? ' So does the left stick. A clicks and B is Esc.' : ''),
+    [['Back to the game', () => setPointerMode(false)]], pad.hasPads ? 10000 : 7000);
+  }
+  showGame();
+}
 $('game-entry-open').addEventListener('click', () => {
   $('menu').hidden = true;
   openSheet('gamepad');
@@ -2431,9 +2487,11 @@ function showGameMenu() {
     for (const option of group.children) option.setAttribute('aria-checked', String(option.dataset.value === current));
   }
   if (notice && notice.mode === 'keys') showKeyList(notice);
+  showLook();
   const names = pad.padNames;
   $('pad-help').textContent = names.length
-    ? names.join(', ') + (names.length === 1 ? ' plays' : ' play') + ' as well. Its buttons put the drawn controls away, and the controller button brings them back.'
+    ? names.join(', ') + (names.length === 1 ? ' plays' : ' play') + ' as well. Its buttons put the drawn controls away, and the controller button brings them back. ' +
+      'Its PlayStation or Xbox button takes the laptop\'s pointer for a game\'s menus, as the pointer button does, and gives it back.'
     : pad.browser || appVersion
       ? 'A controller paired to this phone works as well.' + (appVersion ? '' : ' Press one of its buttons for this page to see it.')
       : 'For a controller paired to this phone, use the Connecta app or the https page.';
@@ -2523,6 +2581,97 @@ function setPadPref(name, raw) {
   send(JSON.stringify({ t: 'padprefs', ...padPrefs }));
   showGameMenu();
 }
+
+// How fast looking around goes (from 0.9.1): a number from 0.01 to 10, as a
+// game's own sensitivity setting is, in place of three steps. The slider
+// runs from 0 to 1000 with 1 in the middle: 0.01 to 1 on its left half, 1
+// to 10 on its right.
+const LOOK_SLOWEST = 0.01, LOOK_FASTEST = 10;
+
+/** A look speed as kept, in hundredths from 0.01 to 10. Null for what is no number. */
+function lookValue(raw) {
+  const n = typeof raw === 'number' ? raw : Number(String(raw ?? '').trim().replace(',', '.'));
+  if (!Number.isFinite(n) || (typeof raw !== 'number' && String(raw ?? '').trim() === '')) return null;
+  return Math.min(LOOK_FASTEST, Math.max(LOOK_SLOWEST, Math.round(n * 100) / 100));
+}
+const lookOfSlider = (s) => (s <= 500 ? LOOK_SLOWEST * (1 / LOOK_SLOWEST) ** (s / 500) : LOOK_FASTEST ** ((s - 500) / 500));
+const sliderOfLook = (v) => (v <= 1 ? (500 * Math.log(v / LOOK_SLOWEST)) / Math.log(1 / LOOK_SLOWEST) : 500 + (500 * Math.log(v)) / Math.log(LOOK_FASTEST));
+
+let lookTold = 0;
+/**
+ * Sets how fast looking around goes: on this phone at once, and to the
+ * laptop once it has stopped changing (`now`: at once; `held`: not yet,
+ * as a held button tells it when let go). `from` is the control it came
+ * from, which is left as the person has it.
+ */
+function setLook(raw, { from = '', now = false, held = false } = {}) {
+  const value = lookValue(raw);
+  if (value == null) return;
+  if (value !== padPrefs.look) {
+    padPrefs = { ...padPrefs, look: value };
+    store.set('padprefs', JSON.stringify(padPrefs));
+    controller.setPrefs(padPrefs);
+  }
+  clearTimeout(lookTold);
+  if (!held) lookTold = setTimeout(() => send(JSON.stringify({ t: 'padprefs', ...padPrefs })), now ? 0 : 400);
+  showLook(from);
+}
+
+function showLook(from = '') {
+  const look = lookValue(padPrefs.look) ?? 1;
+  const range = $('pad-look-range');
+  if (from !== 'range') range.value = String(Math.round(sliderOfLook(look)));
+  range.setAttribute('aria-valuetext', look.toFixed(2));
+  const box = $('pad-look');
+  if (from !== 'text' && document.activeElement !== box) box.value = look.toFixed(2);
+}
+
+$('pad-look-range').addEventListener('input', (e) => setLook(lookOfSlider(Number(e.target.value)), { from: 'range' }));
+$('pad-look-range').addEventListener('change', (e) => setLook(lookOfSlider(Number(e.target.value)), { from: 'range', now: true }));
+$('pad-look').addEventListener('input', (e) => setLook(e.target.value, { from: 'text' }));
+$('pad-look').addEventListener('change', (e) => {
+  setLook(e.target.value, { now: true });
+  // What was typed, written as it is kept (or as it was, for what is no number).
+  e.target.value = (lookValue(padPrefs.look) ?? 1).toFixed(2);
+});
+$('pad-look').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.blur(); });
+$('pad-look').addEventListener('blur', () => showLook());
+
+/** A step either way, by a hundredth; held, it goes again and faster. */
+function lookStepper(button, sign) {
+  let timer = 0;
+  let count = 0;
+  const go = (held) => {
+    // A menu that closed under the finger sends no lift: stop there.
+    if (held && !button.getClientRects().length) return stop();
+    const step = count < 20 ? 0.01 : count < 45 ? 0.05 : 0.2;
+    count++;
+    setLook((lookValue(padPrefs.look) ?? 1) + sign * step, { from: 'step', held });
+  };
+  const stop = () => {
+    if (!timer) return;
+    clearTimeout(timer);
+    clearInterval(timer);
+    timer = 0;
+    button.classList.remove('down');
+    setLook(padPrefs.look, { now: true });
+  };
+  button.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    button.classList.add('down');
+    count = 0;
+    clearTimeout(timer);
+    clearInterval(timer);
+    timer = setTimeout(() => { timer = setInterval(() => go(true), 70); }, 400);
+    go(true);
+  });
+  for (const end of ['pointerup', 'pointercancel', 'pointerleave']) button.addEventListener(end, stop);
+  button.addEventListener('contextmenu', (e) => e.preventDefault());
+  // Enter or Space on the button as well.
+  button.addEventListener('click', (e) => { if (e.detail === 0) { count = 0; go(false); } });
+}
+lookStepper($('pad-look-less'), -1);
+lookStepper($('pad-look-more'), 1);
 
 $('gamepad').addEventListener('click', (e) => {
   const option = e.target.closest('.choice button[data-value]');
@@ -3096,7 +3245,7 @@ if (visible) {
 
 // For looking at the page's state from the developer console and from tests.
 window.connecta = {
-  view, pointer, keys, settings, share, gauge, away, awayWaits: AWAY_WAITS, pad, controller,
+  view, pointer, keys, settings, share, gauge, away, awayWaits: AWAY_WAITS, pad, controller, padPointer,
   get session() { return session; }, get link() { return link; },
   get game() { return game; }, get padPrefs() { return padPrefs; },
 };

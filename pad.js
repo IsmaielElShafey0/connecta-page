@@ -21,15 +21,18 @@
 // laptop. Once all is at rest the next line is a second away, too long to
 // wait for one that was lost.
 
-// XInput's buttons.
+// XInput's buttons. `guide` is the PlayStation or Xbox button of a
+// controller paired to the phone (from 0.9.1): the page's own, which hands
+// the controller to the laptop's pointer (app.js). It never goes in a line.
 export const BIT = {
   up: 0x0001, down: 0x0002, left: 0x0004, right: 0x0008, start: 0x0010, back: 0x0020, l3: 0x0040, r3: 0x0080,
-  lb: 0x0100, rb: 0x0200, a: 0x1000, b: 0x2000, x: 0x4000, y: 0x8000,
+  lb: 0x0100, rb: 0x0200, guide: 0x0400, a: 0x1000, b: 0x2000, x: 0x4000, y: 0x8000,
 };
 
 // A "standard" gamepad's buttons in the Gamepad API's order, as XInput's.
-// 6 and 7 are the triggers, read as how far they are pulled.
-const STANDARD = [BIT.a, BIT.b, BIT.x, BIT.y, BIT.lb, BIT.rb, 0, 0, BIT.back, BIT.start, BIT.l3, BIT.r3, BIT.up, BIT.down, BIT.left, BIT.right];
+// 6 and 7 are the triggers, read as how far they are pulled; 16 is the
+// controller's own button in the middle.
+const STANDARD = [BIT.a, BIT.b, BIT.x, BIT.y, BIT.lb, BIT.rb, 0, 0, BIT.back, BIT.start, BIT.l3, BIT.r3, BIT.up, BIT.down, BIT.left, BIT.right, BIT.guide];
 
 const STEP = 8;              // ms: the most often a stick, a trigger or the look goes out
 const AGAIN = 25;            // ms: a change of buttons goes out once more after this
@@ -50,9 +53,9 @@ const byte = (v) => Math.max(0, Math.min(255, Math.round(Number(v) || 0)));
 const offCentre = (s) => !!(s.b || s.lx || s.ly || s.rx || s.ry || s.lt || s.rt);
 const same = (a, b) => a.b === b.b && a.lx === b.lx && a.ly === b.ly && a.rx === b.rx && a.ry === b.ry && a.lt === b.lt && a.rt === b.rt;
 
-/** Whether a physical controller's state means someone is playing with it. */
+/** Whether a physical controller's state means someone is playing with it. Its own button is not play: it may only have woken it. */
 function inUse(s) {
-  return !!s.b || Math.hypot(s.lx, s.ly) > USED_STICK || Math.hypot(s.rx, s.ry) > USED_STICK || s.lt > USED_TRIGGER || s.rt > USED_TRIGGER;
+  return !!(s.b & ~BIT.guide) || Math.hypot(s.lx, s.ly) > USED_STICK || Math.hypot(s.rx, s.ry) > USED_STICK || s.lt > USED_TRIGGER || s.rt > USED_TRIGGER;
 }
 
 /** A browser gamepad as XInput would report it. Chrome's sticks have y down. */
@@ -103,11 +106,16 @@ export class Pad {
     this.port = null;
     this.polling = 0;
     this.lastWeb = -1;
+    this.guided = false;
     // What the page wants to hear of: a physical controller used
-    // (key), the physical controllers come or gone, anything off neutral.
+    // (key), the physical controllers come or gone, anything off neutral,
+    // a controller's own button pressed, and every new state whether
+    // playing or not.
     this.onused = null;
     this.onpads = null;
     this.onactive = null;
+    this.onguide = null;
+    this.onstate = null;
     this.listen();
   }
 
@@ -181,7 +189,11 @@ export class Pad {
 
   // ------------------------------------------------------------ the lines
 
-  /** Every source as one: buttons together, the stick pushed furthest, the trigger pulled furthest. */
+  /**
+   * Every source as one: buttons together, the stick pushed furthest, the
+   * trigger pulled furthest. Without the controllers' own button, which is
+   * the page's.
+   */
   merged() {
     const out = { ...this.touch };
     for (const s of this.pads.values()) {
@@ -191,11 +203,15 @@ export class Pad {
       out.lt = Math.max(out.lt, s.lt);
       out.rt = Math.max(out.rt, s.rt);
     }
+    out.b &= ~BIT.guide;
     return out;
   }
 
   update(quiet = false) {
     const now = this.merged();
+    const guide = [...this.pads.values()].some((s) => s.b & BIT.guide);
+    const guided = guide && !this.guided;
+    this.guided = guide;
     if (this.on) {
       const rising = now.b & ~this.state.b;
       for (let i = 0; i < 16; i++) if (rising & (1 << i)) this.presses[i] = (this.presses[i] + 1) & 15;
@@ -211,6 +227,8 @@ export class Pad {
     }
     this.state = now;
     if (!quiet) this.plan();
+    if (this.onstate) this.onstate(now);
+    if (guided && this.onguide) this.onguide();
   }
 
   /** Sends now, soon or not at all, by the rules at the top. */
@@ -375,6 +393,7 @@ export class Pad {
     let pads = [];
     try { pads = navigator.getGamepads() || []; } catch (_) {}
     const used = [];
+    let changed = false;
     for (const pad of pads) {
       if (!pad) continue;
       const key = 'web:' + pad.index;
@@ -383,9 +402,11 @@ export class Pad {
       if (same(s, this.pads.get(key))) continue;
       this.pads.set(key, s);
       this.lastWeb = pad.index;
+      changed = true;
       if (inUse(s)) used.push(key);
     }
-    if (!used.length && same(this.merged(), this.state)) return;
+    // Any change counts, the controller's own button let go as well.
+    if (!changed) return;
     this.update();
     if (this.onused) for (const key of used) this.onused(key);
   }

@@ -18,8 +18,9 @@ export class Pointer {
    * @param {() => void} [with_.moved]              called after a click or drag changed the laptop's cursor
    * @param {(fn: () => void) => void} [with_.held] runs `fn` with the armed modifier keys held down
    * @param {() => boolean} [with_.still]           while true, the pointer is not moved at all
+   * @param {() => boolean} [with_.shown]           while true, the phone draws the pointer even where the laptop hides it
    */
-  constructor({ view, send, moved, held, still }) {
+  constructor({ view, send, moved, held, still, shown }) {
     this.view = view;
     this.send = send;
     this.moved = moved || (() => {});
@@ -27,6 +28,9 @@ export class Pointer {
     // In a game whose own pointer is hidden, a pointer put somewhere is a
     // jerk of the camera: then the phone moves it not at all (game mode).
     this.still = still || (() => false);
+    // Unless the person took the pointer for the game's menus: then it is
+    // drawn, so they see where a click goes.
+    this.shown = shown || (() => false);
     this.x = 0;
     this.y = 0;
     this.known = false;
@@ -47,7 +51,7 @@ export class Pointer {
     // still where it was. Its place is kept, so the next slide of a finger
     // carries on from there and not from a corner of the screen.
     if (!visible && this.known) {
-      this.view.setPointer(this.x, this.y, false);
+      this.view.setPointer(this.x, this.y, this.shown());
       return;
     }
     if (!this.known || performance.now() - this.movedAt > TRUST_AFTER) {
@@ -55,7 +59,12 @@ export class Pointer {
       this.y = y;
       this.known = true;
     }
-    this.view.setPointer(this.x, this.y, this.visible);
+    this.redraw();
+  }
+
+  /** Draws the pointer where it is, shown as the laptop last said or as `shown` wants. */
+  redraw() {
+    if (this.known) this.view.setPointer(this.x, this.y, this.visible || this.shown());
   }
 
   start() {

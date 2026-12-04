@@ -534,12 +534,14 @@ body[data-game] .selfie { display: none; }
 .float .more-tool { display: none; }
 body[data-game] .float .more-tool { display: grid; }
 .float.open .more-tool svg { transform: rotate(180deg); }
-.game-tool[aria-pressed="true"] { color: var(--blue); }
+.game-tool[aria-pressed="true"], .pointer-tool[aria-pressed="true"] { color: var(--blue); }
+/* The pointer taken for the game's menus: its button lit, so it is plain why the game rests. */
+.pointer-tool[aria-pressed="true"] { background: var(--key-down); }
 @media (orientation: landscape) {
   .float { z-index: 3; }
   .upper { top: calc(52px + env(safe-area-inset-top)); width: min(52%, 28rem); }
   body[data-game] .float { left: 50%; right: auto; transform: translateX(-50%); }
-  body[data-game] .float:not(.open) > .tool:not(.game-tool):not(.more-tool) { display: none; }
+  body[data-game] .float:not(.open) > .tool:not(.game-tool):not(.more-tool):not(.pointer-tool) { display: none; }
 }
 
 /* The keys a game's controls press, in the controller's settings. */
@@ -625,6 +627,28 @@ body[data-game] .float .more-tool { display: grid; }
 .label.spaced { margin-top: 14px; }
 .help { margin: 8px 2px 0; font-size: 13px; line-height: 1.4; color: var(--muted); }
 .help.first { margin-top: 0; }
+
+/* How fast looking around goes: a slider, a step either way, and the number itself. */
+.sens { display: flex; align-items: center; gap: 6px; padding: 3px; border-radius: 11px; background: var(--base); }
+.sens .key { flex: none; width: 44px; height: 38px; font-size: 19px; }
+.sens input[type="range"] { flex: 1; min-width: 0; height: 38px; margin: 0; accent-color: var(--blue); }
+.sens input[type="text"] {
+  flex: none;
+  width: 4.4rem;
+  height: 38px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--key);
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.sens input[type="text"]:focus { outline: 0; border-color: var(--blue); }
 a.key { text-decoration: none; }
 
 .facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin: 0 2px; font-size: 13.5px; }

@@ -21,6 +21,8 @@ const LOOK_GAIN = 2.5;     // laptop pixels for each CSS px of the look area, at
 const LOOK_FULL = 1.5;     // CSS px a ms: a swipe this fast pushes the right stick all the way
 const LOOK_LEAST = 0.02;   // slower than this is a finger at rest
 const LOOK_FLOOR = 0.2;    // the right stick starts here: games ignore less
+const LOOK_SLOWEST = 0.01; // how fast looking around goes, at least and at most (from 0.9.1)
+const LOOK_MOST = 10;
 
 // The buttons, in the order they are drawn. `pill`: a rounded bar, not a circle.
 const BUTTONS = ['lt', 'lb', 'l3', 'rt', 'rb', 'r3', 'back', 'start', 'y', 'x', 'b', 'a'];
@@ -406,9 +408,15 @@ export class Controller {
     t.m = m;
   }
 
+  /** How fast looking around goes, as set: 0.01 to 10, 1 as it comes. */
+  get look() {
+    const look = Number(this.prefs.look);
+    return Number.isFinite(look) ? Math.min(LOOK_MOST, Math.max(LOOK_SLOWEST, look)) : 1;
+  }
+
   /** Looking around: as the right stick, from how fast the finger goes, or as the mouse. */
   lookBy(t, dx, dy, ms) {
-    const look = Math.min(4, Math.max(0.1, Number(this.prefs.look) || 1));
+    const look = this.look;
     if (this.mode === 'pad' && this.prefs.lookas !== 'mouse') {
       t.vx = t.vx * 0.4 + (dx / ms) * 0.6;
       t.vy = t.vy * 0.4 + (dy / ms) * 0.6;
@@ -425,12 +433,16 @@ export class Controller {
     this.pad.look(dx * gain, dy * gain);
   }
 
-  /** The right stick as the look area moves it. */
+  /**
+   * The right stick as the look area moves it. A finger at rest is a stick
+   * let go at any speed; the speed sets how fast the finger must go to push
+   * the stick all the way.
+   */
   lookStick(t) {
-    const look = Math.min(4, Math.max(0.1, Number(this.prefs.look) || 1));
+    const look = this.look;
     const v = Math.hypot(t.vx, t.vy);
-    if (v * look < LOOK_LEAST) return [0, 0];
-    const m = LOOK_FLOOR + (1 - LOOK_FLOOR) * Math.min(1, (v * look - LOOK_LEAST) / LOOK_FULL);
+    if (v < LOOK_LEAST) return [0, 0];
+    const m = LOOK_FLOOR + (1 - LOOK_FLOOR) * Math.min(1, ((v - LOOK_LEAST) * look) / LOOK_FULL);
     return [(t.vx / v) * m, (t.vy / v) * m];
   }
 
