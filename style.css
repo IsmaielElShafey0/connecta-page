@@ -146,6 +146,12 @@ svg .fill { fill: currentColor; stroke: none; }
   pointer-events: none;
   background: #000;
 }
+/* In the app the picture is drawn by the app itself, under the page (player.js). */
+.own-picture, .own-picture body, .own-picture .viewport { background: transparent; }
+/* Black all over the page but for the frame the picture is looked at through (player.js cuts it). */
+.own-mask { display: none; }
+.own-picture .own-mask { display: block; position: fixed; inset: 0; z-index: -1; background: var(--base); pointer-events: none; }
+.own-picture #screen { opacity: 0; background: none; }
 #cursor {
   position: absolute;
   left: 0;

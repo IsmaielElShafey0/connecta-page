@@ -9,6 +9,7 @@ import { Pointer } from './pointer.js';
 import { Gestures } from './gestures.js';
 import { Keys, bindKeys } from './keys.js';
 import { Gauge } from './gauge.js';
+import { Player } from './player.js';
 import { Share, human } from './share.js';
 import { Pad } from './pad.js';
 import { Controller, keyLabel } from './controller.js';
@@ -35,6 +36,8 @@ const store = {
 const settings = {
   height: Number(store.get('height', '0')),
   fps: Number(store.get('fps', '60')),
+  // Who draws the picture in the Android app: the app itself, or its browser (player.js).
+  drawn: store.get('drawn', 'app'),
   mbps: Number(store.get('mbps', '15')),
   newline: store.get('newline', 'soft'),
   mode: store.get('mode', 'pad'),
@@ -415,7 +418,7 @@ async function connect({ quietly = false } = {}) {
   // this phone's browser takes it.
   hevcOffered = !!link.hevc && takesHevc();
   $('codec-setting').hidden = !hevcOffered;
-  const mine = (session = new Session(link, { hevc: hevcOffered && settings.codec === 'h265' }));
+  const mine = (session = new Session(link, { hevc: hevcOffered && settings.codec === 'h265', tap: (receiver) => player.attach(receiver) }));
   gauge.watch(mine);
   share.attach(mine);
   info.aim = 0;
@@ -423,10 +426,15 @@ async function connect({ quietly = false } = {}) {
   const on = (name, fn) => mine.addEventListener(name, (e) => { if (session === mine) fn(e.detail); });
   on('state', onState);
   on('video', (stream) => {
-    $('screen').srcObject = stream;
+    const shown = player.stream(stream);
+    if ($('screen').srcObject !== shown) $('screen').srcObject = shown;
     play();
   });
   on('open', () => {
+    // Before anything else: a laptop that knows this phone decodes the
+    // picture itself does not heed the browser's own player (player.js).
+    sayPlayer();
+    player.place(view);
     // Game mode starts afresh with each session: the laptop says in its
     // greeting whether a game is in front.
     pad.start();
@@ -821,6 +829,7 @@ function closeAll() {
   if (session) session.close();
   else endGame();
   if (link) link.close();
+  player.leave();
   session = null;
   link = null;
   hasPicture = false;
@@ -842,7 +851,9 @@ function pictureIsBack() {
 }
 
 // The first frame, and every change of size, shows up as a resize.
-$('screen').addEventListener('resize', pictureIsBack);
+// (Not where the app draws the picture: the element then plays the grey
+// stand-in the browser's own player is kept busy with, see tap.js.)
+$('screen').addEventListener('resize', () => { if (player.mode !== 'app') pictureIsBack(); });
 
 // A stream that starts again at the size it had makes no 'resize'. Then the
 // next frame to be shown says the picture is back. Where a phone cannot say
@@ -852,8 +863,9 @@ function awaitPicture() {
   const screen = $('screen');
   const mine = session;
   const back = () => { if (session === mine && !paused) pictureIsBack(); };
-  if (screen.requestVideoFrameCallback) screen.requestVideoFrameCallback(back);
-  setTimeout(() => { if (screen.videoWidth) back(); }, 1500);
+  if (screen.requestVideoFrameCallback && player.mode !== 'app') screen.requestVideoFrameCallback(back);
+  player.next(back);
+  setTimeout(() => { if (screen.videoWidth && player.mode !== 'app') back(); }, 1500);
 }
 
 // ------------------------------------------------- lines from the laptop
@@ -916,6 +928,8 @@ function onLine(line) {
         onBarred(message);
       } else if (message.t === 'playing') {
         onPlaying(message);
+      } else if (message.t === 'counted') {
+        player.counted(message.bits);
       } else if (message.t === 'aim') {
         info.aim = message.kbps;
         info.twice = !!message.twice;
@@ -1053,6 +1067,7 @@ async function keepWatch() {
     if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') pair = s;
   });
   if (!video) return;
+  video = player.dress(video);
   // Something of the picture arrived since the last look: the connection is alive.
   if ((video.bytesReceived || 0) !== watch.bytes) {
     watch.bytes = video.bytesReceived || 0;
@@ -1136,6 +1151,26 @@ function checkDecoder(width, height, fps, codec = 'H264') {
   }).catch(() => {});
 }
 
+let ownBefore = null;
+function ownSince(count) {
+  const before = ownBefore && ownBefore.arrived <= count.arrived ? ownBefore : { arrived: 0, shown: 0, skipped: 0, lapses: 0, left: 0, stalls: 0, stalled: 0, timed: 0, missed: 0, stale: 0, stood: 0, took: 0 };
+  ownBefore = { ...count, took: player.took || 0 };
+  return {
+    kind: player.mode, arrived: count.arrived - before.arrived, shown: count.shown - before.shown, skipped: count.skipped - before.skipped,
+    lapses: count.lapses - before.lapses, left: count.left - before.left, queue: count.queue,
+    hz: count.hz || undefined, hold: count.hold || undefined,
+    stalls: Math.max(0, (count.stalls || 0) - (before.stalls || 0)), stalled: Math.max(0, (count.stalled || 0) - (before.stalled || 0)),
+    timed: Math.max(0, (count.timed || 0) - (before.timed || 0)), missed: Math.max(0, (count.missed || 0) - (before.missed || 0)),
+    stale: Math.max(0, (count.stale || 0) - (before.stale || 0)),
+    // The stand-in pictures the browser's own player was handed, and how
+    // many it decoded; `idle` once it is handed none for decoding too few.
+    stood: Math.max(0, (count.stood || 0) - (before.stood || 0)), took: Math.max(0, (player.took || 0) - (before.took || 0)),
+    idle: player.idle || undefined,
+    // Grey pictures from the laptop that came before the frames they were sent behind, and how often those never came.
+    held: Math.max(0, (count.held || 0) - (before.held || 0)), vain: Math.max(0, (count.vain || 0) - (before.vain || 0)),
+  };
+}
+
 /** A line for the laptop's log on how the last while went. Numbers only. */
 function tell(video, pair, now, sound, playout) {
   const seen = {
@@ -1192,6 +1227,10 @@ function tell(video, pair, now, sound, playout) {
     dec: per('decoding', 'decoded'), proc: per('processing', 'decoded'), asm: per('gathering', 'gathered'),
     least: per('least', 'emitted'), kd: since('keys'),
     impl: video.decoderImplementation ? String(video.decoderImplementation).slice(0, 80) : undefined,
+    // A player of this page's own (player.js): how many frames it put on
+    // the glass and how many it let go for a newer one, how often it lost
+    // its place, how many frames wait for its decoder.
+    own: player.own && player.count ? ownSince(player.count) : undefined,
     pe: video.powerEfficientDecoder,
     fit: decoderFit && decoderFit.supported != null ? decoderFit : undefined,
     hz: panelHz || undefined, panel,
@@ -1426,6 +1465,7 @@ let toldAboutSound = false;
 function onPlaying(message) {
   watch.hold = !!message.on;
   if (session) session.hold(message.on ? Number(message.hold) || 100 : 0);
+  player.hold(message.on ? Number(message.hold) || 100 : 0);
   if (message.on && settings.sound !== 'on' && !toldAboutSound) {
     toldAboutSound = true;
     note('A video is playing. To hear it here, set Sound to "Plays on this phone" in the settings.', 6000);
@@ -1569,6 +1609,48 @@ const text = $('text');
 
 // The app's own helpers. A browser has none.
 const shell = window.ConnectaShell || null;
+
+// Which player shows the picture (player.js): the browser's own, or a
+// quicker one that this page feeds and answers for.
+const player = new Player({ screen: $('screen'), shell, inApp: !!appVersion, gauge, wants: () => settings.drawn });
+$('drawn-setting').hidden = !player.shell;
+gauge.dress = (video) => player.dress(video);
+view.onchange = () => player.place(view);
+let playerAsked = 0;
+function sayPlayer() {
+  if (player.mode !== 'browser') send(JSON.stringify({ t: 'player', own: player.own, kind: player.mode }));
+  // A laptop from before 0.10 knows nothing of such a player. It goes on
+  // heeding the browser's own, which asks for a whole picture five times a
+  // second with nothing to show for them, and it numbers no frames
+  // (`counted`). It says nothing back, and the browser's player takes over.
+  clearTimeout(playerAsked);
+  if (!player.own) return;
+  const mine = session;
+  playerAsked = setTimeout(() => {
+    if (session === mine && player.own && !player.bits) player.drop('the laptop is older than this player');
+  }, 6000);
+}
+// It lost its place: only a whole picture puts it back. `behind`: for
+// having more frames to decode than it got through.
+player.onneed = (behind) => send(behind ? '{"t":"key","behind":true}' : '{"t":"key"}');
+player.onpicture = () => pictureIsBack();
+// It cannot play this: the browser's own player takes over where it stands.
+player.onfail = (kind, why) => {
+  trouble('this phone\'s own player (' + kind + ') gave up: ' + why + '; the browser\'s plays from here');
+  sayPlayer();
+  if (session && player.media) {
+    $('screen').srcObject = player.stream(player.media);
+    play();
+  }
+  send('{"t":"key"}');
+};
+// The app was slower than the page to hand its player over.
+player.onport = () => {
+  if (!session || !player.late()) return;
+  sayPlayer();
+  player.place(view);
+  send('{"t":"key"}');
+};
 const keyboard = { up: false, seen: false, openedAt: 0, timer: 0 };
 
 /** Shows the text box and brings up the phone keyboard for it. */
@@ -1696,7 +1778,8 @@ function showChoices() {
   }
   $('newline-help').textContent = HELP[settings.newline === 'enter' ? 'enter' : 'soft']();
   showHelp();
-  $('picture-help').textContent = 'While the screen holds still, the picture sharpens until it matches the laptop. While it moves, it uses what the connection carries, up to the data limit. Lower these if it stutters on a slow network.';
+  $('picture-help').textContent = 'While the screen holds still, the picture sharpens until it matches the laptop. While it moves, it uses what the connection carries, up to the data limit. Lower these if it stutters on a slow network.'
+    + (settings.fps > 120 ? ' At 240 the laptop sends every picture its screen draws, as many as 240 a second, and this phone shows the newest one each time its own screen redraws. That takes more data: give it 40.' : '');
 }
 
 for (const group of document.querySelectorAll('.choice[data-setting]')) {
@@ -1704,7 +1787,7 @@ for (const group of document.querySelectorAll('.choice[data-setting]')) {
     const option = e.target.closest('button[data-value]');
     if (!option) return;
     const name = group.dataset.setting;
-    const words = ['newline', 'sound', 'camera', 'mic', 'screen', 'autokey', 'clip', 'codec'].includes(name);
+    const words = ['newline', 'sound', 'camera', 'mic', 'screen', 'autokey', 'clip', 'codec', 'drawn'].includes(name);
     settings[name] = words ? option.dataset.value : Number(option.dataset.value);
     if (name !== 'screen') store.set(name, String(settings[name]));
     if (name === 'newline') keys.soft = settings.newline !== 'enter';
@@ -1722,6 +1805,14 @@ for (const group of document.querySelectorAll('.choice[data-setting]')) {
       if (session && session.state === 'connected' && session.hevc !== (hevcOffered && settings.codec === 'h265')) {
         $('menu').hidden = true;
         again('', 'Connecting again for the new picture format.');
+      }
+    } else if (name === 'drawn') {
+      // Who draws the picture is settled as a connection is made: make it
+      // again. Asked for anew, the app's player gets another try.
+      player.gaveUp = '';
+      if (session && session.state === 'connected' && (player.mode === 'app') !== (settings.drawn === 'app')) {
+        $('menu').hidden = true;
+        again('', 'Connecting again to draw the picture the other way.');
       }
     } else sendPicture();
     showChoices();
@@ -1742,11 +1833,15 @@ async function showFacts() {
       if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') pair = s;
     });
     if (video) {
-      const now = { t: video.timestamp, bytes: video.bytesReceived, frames: video.framesDecoded };
+      video = player.dress(video);
+      const now = { t: video.timestamp, bytes: video.bytesReceived, frames: video.framesDecoded, shown: player.count ? player.count.shown : 0 };
       if (before && now.t > before.t) {
         const seconds = (now.t - before.t) / 1000;
-        rows.push(['Picture', $('screen').videoWidth + ' × ' + $('screen').videoHeight + ', ' +
+        rows.push(['Picture', (video.frameWidth || $('screen').videoWidth) + ' × ' + (video.frameHeight || $('screen').videoHeight) + ', ' +
           Math.round((now.frames - before.frames) / seconds) + ' a second']);
+        if (player.mode === 'app' && now.shown >= before.shown) {
+          rows.push(['On the glass', Math.round((now.shown - before.shown) / seconds) + ' a second, by this phone\'s own decoder']);
+        }
         rows.push(['Data', (((now.bytes - before.bytes) * 8) / seconds / 1e6).toFixed(1) + ' Mbit/s']);
       }
       before = now;
@@ -3378,7 +3473,7 @@ if (visible) {
 
 // For looking at the page's state from the developer console and from tests.
 window.connecta = {
-  view, pointer, keys, settings, share, gauge, away, awayWaits: AWAY_WAITS, pad, controller, padPointer,
+  view, pointer, keys, settings, share, gauge, away, awayWaits: AWAY_WAITS, pad, controller, padPointer, player,
   get session() { return session; }, get link() { return link; },
   get game() { return game; }, get padPrefs() { return padPrefs; },
 };

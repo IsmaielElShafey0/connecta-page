@@ -27,6 +27,7 @@ export class Gauge {
   constructor(screen) {
     this.screen = screen;
     this.session = null;
+    this.dress = null;
     // What the facts panel shows: how late frames were over the last second.
     this.lately = { late: 0, most: 0, at: 0 };
     this.clear();
@@ -108,6 +109,9 @@ export class Gauge {
       const receiver = session.receivers && session.receivers[0];
       if (receiver) (await receiver.getStats()).forEach((s) => { if (s.type === 'inbound-rtp') video = s; });
     } catch (_) {}
+    // Where the page decodes the picture itself, the browser counts no
+    // frames: the page's own counts stand in (player.js).
+    if (video && this.dress) video = this.dress(video);
     this.busy = false;
     if (this.session !== session) return;
 

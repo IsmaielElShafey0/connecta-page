@@ -20,6 +20,8 @@
 <title>Connecta</title>
 </head>
 <body data-show="start">
+<!-- Under everything, while the app itself draws the picture under the page (player.js). -->
+<div class="own-mask" id="own-mask" aria-hidden="true"></div>
 
 <!-- Shown until this phone knows a laptop's pairing code. -->
 <main class="pair" id="pair" hidden>
@@ -320,6 +322,7 @@
       <button type="button" role="radio" data-value="30">30</button>
       <button type="button" role="radio" data-value="60">60</button>
       <button type="button" role="radio" data-value="120">120</button>
+      <button type="button" role="radio" data-value="240">240</button>
     </div>
     <p class="label" id="mbps-label">Most data to use, in megabits a second</p>
     <div class="choice" role="radiogroup" aria-labelledby="mbps-label" data-setting="mbps">
@@ -335,6 +338,14 @@
         <button type="button" role="radio" data-value="h265">H.265</button>
       </div>
       <p class="help">H.265 draws a sharper picture from the same data, which shows most on a slow connection. If this phone does not show it, Connecta goes back to H.264 by itself.</p>
+    </div>
+    <div id="drawn-setting" hidden>
+      <p class="label" id="drawn-label">The picture is drawn by</p>
+      <div class="choice" role="radiogroup" aria-labelledby="drawn-label" data-setting="drawn">
+        <button type="button" role="radio" data-value="app">This app</button>
+        <button type="button" role="radio" data-value="browser">Its browser</button>
+      </div>
+      <p class="help">The app draws the picture with the phone's own video chip, in step with the screen, as many times a second as the screen redraws. If the picture stays black or looks wrong, choose the browser, which draws it as before 0.10.</p>
     </div>
     <p class="help" id="picture-help"></p>
     <div id="screens" hidden>

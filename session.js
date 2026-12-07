@@ -123,10 +123,13 @@ function gathered(pc, ms) {
  */
 export class Session extends EventTarget {
   /** `hevc` asks the laptop for H.265 where it can send it (see preferCodecs). */
-  constructor(link, { hevc = false } = {}) {
+  constructor(link, { hevc = false, tap = null } = {}) {
     super();
     this.link = link;
     this.hevc = hevc;
+    // Called with the picture's receiver as soon as there is one: whoever
+    // takes the frames before the browser's player does it there (player.js).
+    this.tap = tap;
     this.id = randomId();
     this.pc = null;
     this.channel = null;
@@ -179,6 +182,7 @@ export class Session extends EventTarget {
     // The laptop's sound. It only flows once the phone asks for it.
     const audio = pc.addTransceiver('audio', { direction: 'recvonly' });
     this.receivers = [video.receiver, audio.receiver];
+    if (this.tap) try { this.tap(video.receiver); } catch (_) {}
     // Show each frame the moment it arrives instead of smoothing over a buffer.
     this.hold(0);
 
