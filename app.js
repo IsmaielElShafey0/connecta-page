@@ -1159,6 +1159,10 @@ function ownSince(count) {
     kind: player.mode, arrived: count.arrived - before.arrived, shown: count.shown - before.shown, skipped: count.skipped - before.skipped,
     lapses: count.lapses - before.lapses, left: count.left - before.left, queue: count.queue,
     hz: count.hz || undefined, hold: count.hold || undefined,
+    // Kept before the decoder for evenness, how late 95 in 100 arrive, and how often a frame was handed on late enough to see.
+    kept: count.kept || undefined, late: count.late || undefined, out: count.out || undefined,
+    rough: Math.max(0, (count.rough || 0) - (before.rough || 0)), roughMs: Math.max(0, (count.roughMs || 0) - (before.roughMs || 0)),
+    dec: Math.max(0, (count.dec || 0) - (before.dec || 0)), decoded: Math.max(0, (count.decoded || 0) - (before.decoded || 0)),
     stalls: Math.max(0, (count.stalls || 0) - (before.stalls || 0)), stalled: Math.max(0, (count.stalled || 0) - (before.stalled || 0)),
     timed: Math.max(0, (count.timed || 0) - (before.timed || 0)), missed: Math.max(0, (count.missed || 0) - (before.missed || 0)),
     stale: Math.max(0, (count.stale || 0) - (before.stale || 0)),

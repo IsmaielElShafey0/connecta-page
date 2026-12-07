@@ -65,6 +65,36 @@ let shape = '';               // what the decoder is set up for
 let waiting = true;           // for a whole picture: nothing can be decoded before one
 let asked = -1e9;
 let hold = 0;                 // ms a frame is kept before it goes on, while a video plays
+let own = 0;                  // ms a frame is kept by how unevenly they arrive (`even`)
+/** How late each frame of the last few seconds arrived, against the best of them: [when, ms]. */
+let lates = [];
+let evened = 0;
+let handed = null;            // the last frame handed to the player: when, and its ticks
+
+// A line that hands frames over in bunches (a Wi-Fi repeater does, and a
+// line with a queue on it) has the picture stand and then jump: a player
+// can only show a frame once it has it. So frames are kept here, before the
+// decoder, for as long as 95 in 100 of the last few seconds' came late, and
+// handed on by the laptop's clock for them: the picture is that much later
+// and even. On a line where they come within EVEN_FROM_MS of their time
+// nothing is kept: a player's own evening out is enough for that
+// (Picture.java). It rises at once and falls slowly, a millisecond at a
+// time, so that the picture is not seen to speed up.
+//
+// On the made-up repeater's line (tools/test_rate.mjs repeater 30, a game
+// at 120 a second) the picture stood 271 times in half a minute, 13 s in
+// all, with nothing kept, and reached the decoder 69 ms after the screen
+// at the middle; kept up to 60 ms, 88 times and 5.8 s, at 91 ms; up to
+// 100, 36 times and 2.6 s, at 113 ms. EVEN_MOST_MS is between the two: a
+// game wants the picture soon as well as even.
+const EVEN_OVER_MS = 4000;
+const EVEN_FROM_MS = 24;
+const EVEN_MOST_MS = 80;
+const EVEN_EVERY_MS = 200;
+const EVEN_FALLS_MS = 1;
+// A frame handed to the player this much later after the one before it than
+// their stamps put the two apart: the picture stood, and the eye sees it.
+const ROUGH_MS = 20;
 let probe = false;
 let accel = '';               // for a test: "prefer-hardware" or "prefer-software"
 let lapses = [];
@@ -106,6 +136,7 @@ let slots = [];
 const count = {
   arrived: 0, bytes: 0, fed: 0, decoded: 0, wholes: 0, shown: 0, skipped: 0, left: 0, lapses: 0,
   width: 0, height: 0, took: 0, glass: 0, queue: 0, most: 0, name: '', hz: 0, hold: 0, stalls: 0, stalled: 0, timed: 0, missed: 0, stale: 0, stood: 0, greys: 0, held: 0, vain: 0,
+  kept: 0, late: 0, rough: 0, roughMs: 0, dec: 0, out: 0,
 };
 let lastAt = null;
 let gaps = [];
@@ -146,6 +177,9 @@ function fresh() {
   kept = [];
   lastGrey = null;
   slots = [];
+  lates = [];
+  own = 0;
+  handed = null;
   lastAt = null;
   if (timer) clearTimeout(timer);
   timer = 0;
@@ -247,6 +281,9 @@ function heard(word) {
     // Pictures that came on the glass late enough to be seen standing, and for how many ms in all.
     count.stalls = m.f || 0;
     count.stalled = m.fm || 0;
+    // In the decoder alone, of what `took` counts from arriving; and how late 9 in 10 come out of it.
+    count.dec = m.dms || 0;
+    count.out = m.lp || 0;
     if (m.n) count.name = String(m.n).slice(0, 60);
   }
   if (m.need) lapse(m.need === 2 ? 'behind' : 'lost its place', at());
@@ -391,6 +428,14 @@ async function read(picture) {
 function feed(frame) {
   count.fed++;
   frame.fed = at();
+  if (handed) {
+    const stood = frame.fed - handed.at - (frame.ticks - handed.ticks) / 90;
+    if (stood > ROUGH_MS && stood < 5000) {
+      count.rough++;
+      count.roughMs += Math.round(stood);
+    }
+  }
+  handed = { at: frame.fed, ticks: frame.ticks };
   sent.push(frame);
   if (sent.length > 600) sent.splice(0, sent.length - 600);
   try {
@@ -421,7 +466,7 @@ function feed(frame) {
 function pump() {
   timer = 0;
   const now = at();
-  while (line.length && (hold <= 0 || line[0].due <= now || line.length > 400)) feed(line.shift());
+  while (line.length && (Math.max(hold, own) <= 0 || line[0].due <= now || line.length > 400)) feed(line.shift());
   if (line.length) timer = setTimeout(pump, Math.max(1, line[0].due - now));
 }
 
@@ -636,11 +681,36 @@ function flush(all) {
   while (queue.length && (all || !queue[0].grey || passed(queue[0].grey))) give(queue.shift());
 }
 
+/** How long frames are kept for evenness, from how late the last few seconds' came (`EVEN_FROM_MS`). */
+function even(now) {
+  if (now - evened < EVEN_EVERY_MS) return;
+  evened = now;
+  let from = 0;
+  while (from < lates.length && now - lates[from][0] > EVEN_OVER_MS) from++;
+  if (from) lates.splice(0, from);
+  // Too few to go by: a screen that holds still.
+  let usual = 0;
+  if (lates.length >= 40) {
+    const sorted = lates.map((l) => l[1]).sort((a, b) => a - b);
+    usual = sorted[Math.floor(sorted.length * 0.95)];
+  }
+  const aim = usual < EVEN_FROM_MS ? 0 : Math.min(usual, EVEN_MOST_MS);
+  own = aim > own ? own + (aim - own) / 2 : Math.max(aim, own - EVEN_FALLS_MS);
+  if (own < 0.5) own = 0;
+  count.kept = Math.round(Math.max(hold, own));
+  count.late = Math.round(usual);
+  if (!Math.max(hold, own) && line.length) {
+    if (timer) clearTimeout(timer);
+    pump();
+  }
+}
+
 /** A frame in its turn: on to the player, now or when it is due. */
 function go(item) {
   lastOn = item.stamp;
-  if (hold > 0 || line.length) {
-    item.due = item.ticks / 90 + Math.min(...slots.map((s) => s.least)) + hold;
+  const keep = Math.max(hold, own);
+  if (keep > 0 || line.length) {
+    item.due = item.ticks / 90 + Math.min(...slots.map((s) => s.least)) + keep;
     line.push(item);
     if (!timer) pump();
   } else {
@@ -790,6 +860,7 @@ function take(frame, back) {
     slots.push({ slot, least: ahead });
     while (slots.length > 3) slots.shift();
   }
+  lates.push([now, ahead - Math.min(...slots.map((s) => s.least))]);
   place(item, now);
 }
 
@@ -848,7 +919,7 @@ onmessage = (event) => {
     }
   } else if (m.t === 'hold') {
     hold = Math.max(0, Math.min(2000, Number(m.ms) || 0));
-    if (!hold && line.length) {
+    if (!Math.max(hold, own) && line.length) {
       if (timer) clearTimeout(timer);
       pump();
     }
@@ -864,6 +935,7 @@ onmessage = (event) => {
 
 setInterval(() => {
   if (!count.arrived) return;
+  even(at());
   overdue(at());
   if (mode === 'app' && sent.length && at() - heardAt > SILENT_MS) {
     start(true);
