@@ -39,6 +39,7 @@ export class Player {
     this.waiters = [];
     this.probing = null;     // for the test rig: { gaps, stamps }
     this.onneed = null;      // (behind): a whole picture is needed
+    this.onease = null;      // (ms, waiting, burst): frames wait that long for the app's decoder; 0, none any longer
     this.onfail = null;      // (kind, why): back to the browser's own player
     this.onpicture = null;   // a first picture, or one of a new size
     this.onport = null;      // the app's player turned up
@@ -264,6 +265,8 @@ export class Player {
       if (sized && this.onpicture) this.onpicture();
     } else if (m.t === 'need') {
       if (this.own && this.onneed) this.onneed(!!m.behind);
+    } else if (m.t === 'ease') {
+      if (this.own && this.onease) this.onease(m.ms, m.waiting, !!m.burst);
     } else if (m.t === 'say') {
       if (this.onsay) this.onsay(String(m.what));
     } else if (m.t === 'fail') {

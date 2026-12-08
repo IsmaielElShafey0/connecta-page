@@ -1644,6 +1644,10 @@ function sayPlayer() {
 // It lost its place: only a whole picture puts it back. `behind`: for
 // having more frames to decode than it got through.
 player.onneed = (behind) => send(behind ? '{"t":"key","behind":true}' : '{"t":"key"}');
+// Frames wait for the app's decoder, or no longer: the laptop makes half as
+// many pictures meanwhile (`Easing` in `src/rtc/session.rs`). A laptop
+// older than 0.10.4 passes it over.
+player.onease = (ms, waiting, burst) => send(ms > 0 ? `{"t":"ease","ms":${ms | 0},"q":${waiting | 0}${burst ? ',"burst":true' : ''}}` : '{"t":"ease"}');
 player.onpicture = () => pictureIsBack();
 // The app's player gave up: when, of late (ms on this page's clock), and
 // since when it is left alone, and with what words.

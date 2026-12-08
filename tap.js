@@ -253,7 +253,9 @@ function start(on) {
  * ("t", microseconds), how many it showed ("r") and how many it let go for
  * a newer one ("x"), the picture's size, ms the frames took to decode
  * ("ms") and from arriving to going on the glass ("g"), how many wait for
- * the decoder, and the decoder's name. "need": it lost its
+ * the decoder, and the decoder's name. "b" (from 0.10.4): frames have
+ * waited that many ms for a place at the decoder, or with 0 none waits any
+ * longer, said at once and not with the counts' turn. "need": it lost its
  * place. "fail": it cannot play this at all. "o": what it took to open the
  * decoder, when the first try did not do it (from 0.10.2), for the log.
  */
@@ -265,7 +267,7 @@ function heard(word) {
   heardAt = at();
   if (m.fail) return fail(m.fail);
   if (m.o) postMessage({ t: 'say', what: 'the app\'s player opened its decoder at ' + String(m.o).slice(0, 180) });
-  if (m.s) postMessage({ t: 'say', what: 'the app\'s player ' + String(m.s).slice(0, 460) });
+  if (m.s) postMessage({ t: 'say', what: 'the app\'s player ' + String(m.s).slice(0, 760) });
   if (m.c) postMessage({ t: 'say', what: 'the app\'s player has ' + String(m.c).slice(0, 220) });
   if (typeof m.d === 'number') {
     const more = Math.max(0, m.d - count.decoded);
@@ -290,7 +292,24 @@ function heard(word) {
     count.out = m.lp || 0;
     if (m.n) count.name = String(m.n).slice(0, 60);
   }
+  if (typeof m.b === 'number') postMessage({ t: 'ease', ms: Math.max(0, m.b | 0), waiting: m.q | 0, burst: m.b > 0 && bunched(m.q | 0) });
   if (m.need) lapse(m.need === 2 ? 'behind' : 'lost its place', at());
+}
+
+/**
+ * Whether the last `n` frames handed to the player went to it in well
+ * under the time they span in the stream: a burst, frames that waited
+ * behind a hold-up on the line. A decoder that has those waiting at its
+ * door is not short of speed (`Easing` in `src/rtc/session.rs`). Told
+ * here, by this worker's clock: the app's player sees a frame only when
+ * its one thread gets to it, and frames that waited for that thread look
+ * like a burst to it.
+ */
+function bunched(n) {
+  if (n < 4 || sent.length < n) return false;
+  const first = sent[sent.length - n], last = sent[sent.length - 1];
+  const span = (last.ticks - first.ticks) / 90;
+  return span > 0 && last.fed - first.fed < span * 0.6;
 }
 
 /** Frames up to the one stamped `us` are through the decoder, the last `more` of them decoded. */
