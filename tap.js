@@ -207,7 +207,7 @@ function fail(why) {
   stood = false;
   closeDecoder();
   fresh();
-  postMessage({ t: 'fail', why: String(why).slice(0, 160) });
+  postMessage({ t: 'fail', why: String(why).slice(0, 200) });
 }
 
 /** The player lost its place: nothing more until a whole picture. */
@@ -254,7 +254,8 @@ function start(on) {
  * a newer one ("x"), the picture's size, ms the frames took to decode
  * ("ms") and from arriving to going on the glass ("g"), how many wait for
  * the decoder, and the decoder's name. "need": it lost its
- * place. "fail": it cannot play this at all.
+ * place. "fail": it cannot play this at all. "o": what it took to open the
+ * decoder, when the first try did not do it (from 0.10.2), for the log.
  */
 function heard(word) {
   let m = null;
@@ -263,6 +264,8 @@ function heard(word) {
   if (!m || mode !== 'app' || m.e !== epoch) return;
   heardAt = at();
   if (m.fail) return fail(m.fail);
+  if (m.o) postMessage({ t: 'say', what: 'the app\'s player opened its decoder at ' + String(m.o).slice(0, 180) });
+  if (m.s) postMessage({ t: 'say', what: 'the app\'s player ' + String(m.s).slice(0, 220) });
   if (typeof m.d === 'number') {
     const more = Math.max(0, m.d - count.decoded);
     settle(m.t, more);
@@ -489,6 +492,13 @@ function pump() {
 // hundred bytes, goes back to it in the frame's place. It decodes that, the
 // store is tidied, and it stops asking for whole pictures. Nobody sees the
 // grey: the page shows this player's picture, not the browser's.
+//
+// For every frame, and not for one in four of a quick stream, which was
+// tried (0.10.2): a frame that does not go back is a frame missing to the
+// browser, which takes each frame to be drawn on the one before, and waits
+// for a whole picture. On every made-up line the stand-in phone then asked
+// for a whole picture 21 to 36 times in three quarters of a minute, where
+// it asks 0 to 2 times.
 
 /** Bits, most significant first, as H.264 writes its headers. */
 function bits() {

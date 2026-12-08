@@ -42,6 +42,7 @@ export class Player {
     this.onfail = null;      // (kind, why): back to the browser's own player
     this.onpicture = null;   // a first picture, or one of a new size
     this.onport = null;      // the app's player turned up
+    this.onsay = null;       // (what): something for the laptop's log
     // The app hands its player over as a port, after each load. Only the
     // app can: a message from a window has that window as its source.
     addEventListener('message', (e) => {
@@ -263,6 +264,8 @@ export class Player {
       if (sized && this.onpicture) this.onpicture();
     } else if (m.t === 'need') {
       if (this.own && this.onneed) this.onneed(!!m.behind);
+    } else if (m.t === 'say') {
+      if (this.onsay) this.onsay(String(m.what));
     } else if (m.t === 'fail') {
       const kind = this.mode;
       if (!OWN.includes(kind)) return;

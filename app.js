@@ -418,7 +418,7 @@ async function connect({ quietly = false } = {}) {
   // this phone's browser takes it.
   hevcOffered = !!link.hevc && takesHevc();
   $('codec-setting').hidden = !hevcOffered;
-  const mine = (session = new Session(link, { hevc: hevcOffered && settings.codec === 'h265', tap: (receiver) => player.attach(receiver) }));
+  const mine = (session = new Session(link, { hevc: hevcOffered && settings.codec === 'h265', tap: (receiver) => { appAgain(); player.attach(receiver); } }));
   gauge.watch(mine);
   share.attach(mine);
   info.aim = 0;
@@ -891,9 +891,16 @@ function onLine(line) {
       $('target').textContent = body;
       game.title = body;
       break;
-    case 'x':
+    case 'x': {
+      // A window run as administrator is in front and the phone has been
+      // told so (the bar, or the game's chip): not again with every key.
+      // Nothing at all while a controller is what plays the game.
+      const now = performance.now();
+      if (game.barred && ((playing() && game.notice.mode === 'pad') || now - game.refusedAt < 60000)) break;
+      game.refusedAt = now;
       note(hostName + ' could not take that key.', 4000);
       break;
+    }
     case 'r': {
       // The game's rumble, from 0.9.0: both motors 0 to 255, and for how long.
       const [large, small, ms] = body.split(',').map(Number);
@@ -1638,8 +1645,40 @@ function sayPlayer() {
 // having more frames to decode than it got through.
 player.onneed = (behind) => send(behind ? '{"t":"key","behind":true}' : '{"t":"key"}');
 player.onpicture = () => pictureIsBack();
-// It cannot play this: the browser's own player takes over where it stands.
+// The app's player gave up: when, of late (ms on this page's clock), and
+// since when it is left alone, and with what words.
+const appFails = [];
+const appOut = { at: 0, why: '' };
+// How many times in ten minutes it gets another session to try in.
+const APP_TRIES = 2;
+const APP_FAILS_MS = 600000;
+/** A new session: an app's player given up long enough ago gets another try. */
+function appAgain() {
+  if (!appOut.at || performance.now() - appOut.at < APP_FAILS_MS) return;
+  if (player.gaveUp === appOut.why) player.gaveUp = '';
+  appOut.at = 0;
+}
+player.onsay = (what) => trouble(what);
+// It cannot play this.
 player.onfail = (kind, why) => {
+  if (kind === 'app' && session) {
+    // The app's player is the quick one, the only one that shows 200 a
+    // second, and up to 0.10.1 one failure put it away until the app was
+    // started again. Nor does the web view's own player take a stream
+    // over in the middle on every phone: on one it showed nothing for
+    // eight seconds, until this page gave the session up (from outside,
+    // 2026-12-08). So: a new session at once, and the app's player again
+    // in it, a few times.
+    const now = performance.now();
+    while (appFails.length && now - appFails[0] > APP_FAILS_MS) appFails.shift();
+    appFails.push(now);
+    const more = appFails.length <= APP_TRIES;
+    if (more) player.gaveUp = '';
+    else Object.assign(appOut, { at: now, why: player.gaveUp });
+    again('this phone\'s own player (app) gave up: ' + why + (more ? '; it is tried again in a new session' : '; the browser\'s plays in a new session'), 'Starting the picture again');
+    return;
+  }
+  // The browser's own player takes over where it stands.
   trouble('this phone\'s own player (' + kind + ') gave up: ' + why + '; the browser\'s plays from here');
   sayPlayer();
   if (session && player.media) {
@@ -1941,6 +1980,8 @@ const game = {
   played: false,      // whether this phone was playing when last put in step (showGame)
   front: null,        // what is in front when no game is: part of Windows, and the game to put back (from 0.9.2)
   barred: null,       // the laptop's last word on a window run as administrator in front
+  refusedAt: -1e9,    // when "could not take that key" was last said of such a window
+  adminSaid: new Set(), // the games run as administrator this page has said so of
 };
 
 // What the laptop calls a kind of game, as words.
@@ -2211,7 +2252,11 @@ function tellAboutGame(m) {
     chip('driver', 'Controller mode needs a driver on the laptop. At the laptop, open the tray menu and choose Get the controller driver.', [], 15000);
   }
   // Windows drops keys and clicks sent into a game run as administrator. A plugged-in controller is a device, and still works.
-  if (m.barred && !(m.mode === 'pad' && game.state && game.state.plugged) && $('barred').hidden) {
+  // Said once of a game, not with every new session or every time the game
+  // comes back in front (Windows' own notices take the front from it for a
+  // moment), and not to someone who plays it with the controller.
+  if (m.barred && m.mode !== 'pad' && !game.adminSaid.has(m.id || name)) {
+    game.adminSaid.add(m.id || name);
     const could = m.mode === 'keys' && m.pad !== 'none' && m.driver !== false;
     chip('admin', name + ' runs as administrator, so keys and clicks from the phone do not reach it.' + (could ? ' Controller mode does.' : ''),
       could ? [['Controller', () => setGameMode('pad')]] : [], 15000);
