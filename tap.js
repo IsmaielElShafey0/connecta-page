@@ -266,6 +266,7 @@ function heard(word) {
   if (m.fail) return fail(m.fail);
   if (m.o) postMessage({ t: 'say', what: 'the app\'s player opened its decoder at ' + String(m.o).slice(0, 180) });
   if (m.s) postMessage({ t: 'say', what: 'the app\'s player ' + String(m.s).slice(0, 220) });
+  if (m.c) postMessage({ t: 'say', what: 'the app\'s player has ' + String(m.c).slice(0, 220) });
   if (typeof m.d === 'number') {
     const more = Math.max(0, m.d - count.decoded);
     settle(m.t, more);
