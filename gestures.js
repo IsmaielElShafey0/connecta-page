@@ -23,6 +23,9 @@ const DECIDE = 10;        // two-finger travel before choosing slide or pinch, p
 export class Gestures {
   constructor(surface, handlers) {
     this.on = handlers;
+    // Set by whoever takes some pointers for itself (a mouse, in desk.js):
+    // those are not read here.
+    this.leave = null;
     this.fingers = new Map();
     this.travel = 0;
     this.most = 0;
@@ -47,6 +50,7 @@ export class Gestures {
   }
 
   down(e, surface) {
+    if (this.leave && this.leave(e)) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     // A touch that lands on a button lying over the surface is the button's.
     // Taking it here would also take the lift of the finger, which is what

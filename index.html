@@ -117,6 +117,13 @@
       <button type="button" class="tool more-tool" id="float-more" data-do="tools" data-late aria-label="Tools" aria-expanded="false">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/></svg>
       </button>
+      <!-- On a computer (desk.js): the whole screen with every key passed on, and the mouse for a game. -->
+      <button type="button" class="tool desk-tool" id="full-tool" data-do="full" data-late hidden aria-pressed="false" aria-label="Full screen, with Alt+Tab and the Windows key sent to the laptop (Ctrl+Alt+Shift+X)" title="Full screen: Alt+Tab and the Windows key go to the laptop (Ctrl+Alt+Shift+X)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="12.5" rx="2"/><path d="M8.5 20.5h7M9.5 9.5 8 11l1.5 1.5M14.5 9.5 16 11l-1.5 1.5"/></svg>
+      </button>
+      <button type="button" class="tool desk-tool" id="mouse-tool" data-do="gamemouse" data-late hidden aria-pressed="false" aria-label="Game mouse: the mouse turns the game (Ctrl+Alt+Shift+Z)" title="Game mouse: the mouse turns the game (Ctrl+Alt+Shift+Z)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="5"/><path d="M12 3v6.5M7 9.5h10"/></svg>
+      </button>
       <button type="button" class="tool" data-do="keyboard" data-late aria-label="Keyboard">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M7 14h10"/></svg>
       </button>
@@ -150,7 +157,7 @@
       <button type="button" class="key mod" data-mod="ctrl" aria-pressed="false">Ctrl</button>
       <button type="button" class="key mod" data-mod="alt" aria-pressed="false">Alt</button>
       <button type="button" class="key mod" data-mod="shift" aria-pressed="false">Shift</button>
-      <button type="button" class="key mod" data-mod="win" aria-pressed="false">Win</button>
+      <button type="button" class="key mod" data-mod="win" aria-pressed="false" aria-label="Windows key"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="fill" d="M3 5.6l7.6-1.05v7.1H3zM11.6 4.4L21 3.1v8.55h-9.4zM3 12.65h7.6v7.1L3 18.7zM11.6 12.65H21v8.55l-9.4-1.3z"/></svg></button>
       <button type="button" class="key" data-key="del" data-repeat>Del</button>
       <button type="button" class="key" data-do="more" data-late aria-label="More keys">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle class="fill" cx="5" cy="12" r="1.7"/><circle class="fill" cx="12" cy="12" r="1.7"/><circle class="fill" cx="19" cy="12" r="1.7"/></svg>
@@ -218,6 +225,18 @@
 <!-- The keys there was no room for. -->
 <aside class="sheet" id="more" hidden aria-label="More keys">
   <div class="sheet-body">
+    <h2>Windows key, Ctrl, Alt, Shift</h2>
+    <div class="grid four">
+      <button type="button" class="key mod" data-mod="win" aria-pressed="false" aria-label="Windows key, held for the next key"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="fill" d="M3 5.6l7.6-1.05v7.1H3zM11.6 4.4L21 3.1v8.55h-9.4zM3 12.65h7.6v7.1L3 18.7zM11.6 12.65H21v8.55l-9.4-1.3z"/></svg>&nbsp;Win</button>
+      <button type="button" class="key mod" data-mod="ctrl" aria-pressed="false">Ctrl</button>
+      <button type="button" class="key mod" data-mod="alt" aria-pressed="false">Alt</button>
+      <button type="button" class="key mod" data-mod="shift" aria-pressed="false">Shift</button>
+      <button type="button" class="key" data-key="esc" data-moves>Esc</button>
+      <button type="button" class="key" data-do="tab">Tab</button>
+      <button type="button" class="key" data-key="del" data-repeat>Del</button>
+      <button type="button" class="key" data-key="space" data-repeat>Space</button>
+    </div>
+    <p class="help">Win, Ctrl, Alt and Shift hold for the next key: Win, then a key here or a letter on the keyboard. Win twice is the Windows key by itself, which opens Start. The others stay on at the second tap.</p>
     <h2>Move</h2>
     <div class="grid six">
       <button type="button" class="key" data-key="home" data-moves>Home</button>
@@ -248,6 +267,14 @@
       <button type="button" class="key" data-key="win+e" data-moves>Files</button>
       <button type="button" class="key" data-key="win+shift+s" data-moves>Snip</button>
       <button type="button" class="key" data-key="ctrl+shift+esc" data-moves>Tasks</button>
+      <button type="button" class="key" data-key="win+r" data-moves>Run</button>
+      <button type="button" class="key" data-key="win+i" data-moves>Settings</button>
+      <button type="button" class="key" data-key="win+v" data-moves>Clipboard</button>
+      <button type="button" class="key" data-key="win+a" data-moves>Quick panel</button>
+      <button type="button" class="key" data-key="win+left" data-moves>Snap left</button>
+      <button type="button" class="key" data-key="win+right" data-moves>Snap right</button>
+      <button type="button" class="key" data-key="win+up" data-moves>Maximise</button>
+      <button type="button" class="key" data-key="win+down" data-moves>Minimise</button>
       <button type="button" class="key" data-key="ctrl+t" data-moves>New tab</button>
       <button type="button" class="key" data-key="ctrl+w" data-moves>Close tab</button>
       <button type="button" class="key" data-key="ctrl+tab" data-moves>Next tab</button>
@@ -316,20 +343,23 @@
       <button type="button" role="radio" data-value="0">Full</button>
       <button type="button" role="radio" data-value="1080">1080p</button>
       <button type="button" role="radio" data-value="720">720p</button>
+      <button type="button" role="radio" data-value="540">540p</button>
     </div>
     <p class="label" id="fps-label">Pictures a second</p>
     <div class="choice" role="radiogroup" aria-labelledby="fps-label" data-setting="fps">
       <button type="button" role="radio" data-value="30">30</button>
       <button type="button" role="radio" data-value="60">60</button>
+      <button type="button" role="radio" data-value="90">90</button>
       <button type="button" role="radio" data-value="120">120</button>
+      <button type="button" role="radio" data-value="144">144</button>
       <button type="button" role="radio" data-value="240">240</button>
     </div>
-    <p class="label" id="mbps-label">Most data to use, in megabits a second</p>
-    <div class="choice" role="radiogroup" aria-labelledby="mbps-label" data-setting="mbps">
-      <button type="button" role="radio" data-value="3">3</button>
-      <button type="button" role="radio" data-value="8">8</button>
-      <button type="button" role="radio" data-value="15">15</button>
-      <button type="button" role="radio" data-value="40">40</button>
+    <p class="label" id="mbps-label">Most data to use</p>
+    <div class="sens">
+      <button type="button" class="key" id="mbps-less" aria-label="Less data">&minus;</button>
+      <input type="range" id="mbps-range" min="0" max="20" step="1" aria-labelledby="mbps-label">
+      <button type="button" class="key" id="mbps-more" aria-label="More data">+</button>
+      <output id="mbps-now" for="mbps-range"></output>
     </div>
     <div id="codec-setting" hidden>
       <p class="label" id="codec-label">Picture format</p>

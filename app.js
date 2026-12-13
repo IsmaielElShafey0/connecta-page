@@ -14,6 +14,7 @@ import { Share, human } from './share.js';
 import { Pad } from './pad.js';
 import { Controller, keyLabel } from './controller.js';
 import { PadPointer } from './padpointer.js';
+import { Desk } from './desk.js';
 
 const $ = (id) => document.getElementById(id);
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -286,6 +287,7 @@ function veil(text, { spin = true, action = null, other = null, number = '' } = 
 
 function unveil() {
   $('veil').hidden = true;
+  tellDesk();
 }
 
 function setStatus(state) {
@@ -912,6 +914,7 @@ function onLine(line) {
       try { message = JSON.parse(line); } catch (_) { break; }
       if (message.t === 'format') {
         view.setScreen(message.screen[0], message.screen[1]);
+        showSizes(message.screen[0], message.screen[1]);
         // A limit on the frames a second belongs to the size it was found
         // at: the laptop says so again after this if one holds.
         Object.assign(info, { encoder: message.encoder, stream: message.stream.join(' × ') + ' at up to ' + message.fps + ' a second', pace: 0 });
@@ -978,7 +981,8 @@ function sendPicture() {
 // Whether the laptop should say when a tap lands in a place that takes text.
 // Not while a game is played: a keyboard that pops up over it is in the way.
 function sendTyping() {
-  const auto = settings.autokey === 'on' && !playing();
+  // Nor on a computer, whose keyboard is always there.
+  const auto = settings.autokey === 'on' && !playing() && !desk.computer;
   game.typing = auto;
   send(JSON.stringify({ t: 'keyboard', auto }));
 }
@@ -1001,7 +1005,8 @@ function onBarred(message) {
   barredTimer = 0;
   if (message.on) {
     $('barred-text').textContent = (message.title || 'The window in front') +
-      ' runs as administrator. You can watch it here, but Windows drops every tap and key while it is in front.';
+      ' runs as administrator, and Windows drops every tap and key while it is in front. To work it from here, turn on' +
+      ' "Let phones work windows that run as administrator" in Connecta\'s menu on the laptop.';
     barredTimer = setTimeout(() => { barredTimer = 0; showBarred(); }, 2000);
   }
   showBarred();
@@ -1160,7 +1165,12 @@ function checkDecoder(width, height, fps, codec = 'H264') {
 
 let ownBefore = null;
 function ownSince(count) {
-  const before = ownBefore && ownBefore.arrived <= count.arrived ? ownBefore : { arrived: 0, shown: 0, skipped: 0, lapses: 0, left: 0, stalls: 0, stalled: 0, timed: 0, missed: 0, stale: 0, stood: 0, took: 0 };
+  // A count that ran backwards is the player counting from nothing again,
+  // after a new session. Any of them, not only the frames arrived: a busy
+  // second session had more arrive than the last before fewer were shown,
+  // and the log read "-43978 went on the glass" (0.10.5).
+  const again = !ownBefore || ['arrived', 'shown', 'skipped', 'lapses', 'left'].some((name) => (count[name] || 0) < (ownBefore[name] || 0));
+  const before = !again ? ownBefore : { arrived: 0, shown: 0, skipped: 0, lapses: 0, left: 0, stalls: 0, stalled: 0, timed: 0, missed: 0, stale: 0, stood: 0, took: 0 };
   ownBefore = { ...count, took: player.took || 0 };
   return {
     kind: player.mode, arrived: count.arrived - before.arrived, shown: count.shown - before.shown, skipped: count.skipped - before.skipped,
@@ -1557,9 +1567,59 @@ const forward = (name) => (...args) => {
   wake();
   return onScreen()[name](...args);
 };
-new Gestures($('viewport'), Object.fromEntries(
+const onPicture = new Gestures($('viewport'), Object.fromEntries(
   ['drag', 'tap', 'hold', 'grab', 'release', 'slide', 'pinch'].map((name) => [name, forward(name)]),
 ));
+
+// ------------------------------------------------------ from a computer
+
+// Opened in a browser on another computer, the page passes on that
+// computer's mouse and keyboard as they are (desk.js). The app is always a
+// phone's; a phone with a mouse plugged in gets the mouse and keeps the rest.
+const sheetOpen = () => [...document.querySelectorAll('.sheet')].some((sheet) => !sheet.hidden);
+const desk = new Desk({
+  surface: $('viewport'), view, pointer, send,
+  live: () => !!session && session.state === 'connected' && $('veil').hidden && !sheetOpen(),
+  onchange: () => showDesk(),
+  start: !appVersion && matchMedia('(hover: hover) and (pointer: fine)').matches,
+});
+onPicture.leave = (e) => desk.takes(e);
+const deskWas = { on: false, locked: false, full: false };
+
+/** Puts the page in step with the mouse and keyboard of a computer. */
+function showDesk() {
+  if (desk.on) document.body.dataset.desk = desk.computer ? 'computer' : 'mouse';
+  $('full-tool').hidden = !desk.computer;
+  $('mouse-tool').hidden = !desk.on;
+  $('full-tool').setAttribute('aria-pressed', String(desk.full));
+  $('mouse-tool').setAttribute('aria-pressed', String(desk.locked));
+  if (desk.locked !== deskWas.locked) {
+    if (desk.locked) {
+      chip('gamemouse', "The mouse is the laptop's now, whole, as a game that turns with it wants. Ctrl+Alt+Shift+Z gives it back"
+        + (desk.keysLocked ? '.' : ', and so does Esc.'), [], 7000);
+    } else {
+      unchip('gamemouse');
+      if (deskWas.locked) note('The mouse is yours again.', 1800);
+    }
+  }
+  if (desk.full && !deskWas.full && desk.computer) {
+    note(desk.keysLocked
+      ? 'Every key goes to the laptop now: Alt+Tab, the Windows key, Ctrl+W. Hold Esc to leave.'
+      : 'Full screen. This browser keeps Alt+Tab and the Windows key for this computer: Chrome and Edge pass them on, on a page from an https address.', 5200);
+  }
+  Object.assign(deskWas, { on: desk.on, locked: desk.locked, full: desk.full });
+  tellDesk();
+}
+showDesk();
+
+/** Once, on a computer: what its mouse and keys do here, and what full screen adds. */
+function tellDesk() {
+  if (!desk.computer || store.get('desk-told', '') || !session || session.state !== 'connected' || !$('veil').hidden) return;
+  store.set('desk-told', '1');
+  chip('desk', "This computer's mouse and keyboard work the laptop. In full screen Alt+Tab and the Windows key go to it too"
+    + (desk.canLockKeys ? '.' : ', in Chrome or Edge.') + ' Ctrl+Alt+Shift+X is full screen, Ctrl+Alt+Shift+Z gives a game the mouse.',
+  [['Full screen', () => desk.setFull(true)]], 14000);
+}
 
 for (const surface of [$('pad'), $('viewport')]) {
   // Keep a touch from taking focus, which would close the phone keyboard.
@@ -1736,7 +1796,7 @@ window.connectaKeyboard = (up) => {
 
 /** The laptop says the last tap or key landed in a place that takes text. */
 function wantKeyboard() {
-  if (settings.autokey !== 'on' || document.hidden || playing()) return;
+  if (settings.autokey !== 'on' || document.hidden || playing() || desk.computer) return;
   if ([...document.querySelectorAll('.sheet')].some((sheet) => !sheet.hidden)) return;
   if (document.activeElement !== text) openKeyboard();
   else if (keyboard.seen && !keyboard.up) {
@@ -1773,6 +1833,9 @@ const actions = {
   pointer: () => setPointerMode(!game.pointer),
   // The tools fold to one button; this opens them, and folds them again.
   tools: () => setTools(!$('float').classList.contains('open')),
+  // On a computer (desk.js): the whole screen and every key, and the mouse for a game.
+  full: () => desk.setFull(!desk.full),
+  gamemouse: () => desk.setLock(!desk.locked),
 };
 bindKeys($('stage'), keys, actions);
 
@@ -1818,15 +1881,68 @@ const HELP = {
   enter: () => 'Every new line presses Enter on ' + (hostName || 'the laptop') + '. In a chat that sends the message.',
 };
 
+// The steps the slider for the most data stops at, in megabits a second.
+const MBPS = [0.5, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50, 60, 80, 100, 150];
+/** The step nearest to an amount. */
+function mbpsStep(mbps) {
+  let best = 0;
+  for (let i = 1; i < MBPS.length; i++) if (Math.abs(MBPS[i] - mbps) < Math.abs(MBPS[best] - mbps)) best = i;
+  return best;
+}
+function showMbps() {
+  const at = mbpsStep(settings.mbps);
+  $('mbps-range').max = String(MBPS.length - 1);
+  $('mbps-range').value = String(at);
+  $('mbps-now').textContent = MBPS[at] + ' Mbit/s';
+}
+/** `tell`: the laptop is told now, not only shown here (a slider on its way is not told at every step). */
+function setMbps(step, tell) {
+  settings.mbps = MBPS[Math.max(0, Math.min(MBPS.length - 1, step))];
+  store.set('mbps', String(settings.mbps));
+  showMbps();
+  if (tell) sendPicture();
+}
+$('mbps-range').addEventListener('input', (e) => setMbps(Number(e.target.value), false));
+$('mbps-range').addEventListener('change', (e) => setMbps(Number(e.target.value), true));
+$('mbps-less').addEventListener('click', () => setMbps(mbpsStep(settings.mbps) - 1, true));
+$('mbps-more').addEventListener('click', () => setMbps(mbpsStep(settings.mbps) + 1, true));
+
+// The sizes to choose from go by the laptop's screen: its own size ("Full",
+// whatever that is, 4K too), and the usual ones under it.
+let screenSize = [0, 0];
+function showSizes(width, height) {
+  if (screenSize[0] === width && screenSize[1] === height) return;
+  screenSize = [width, height];
+  const group = document.querySelector('[data-setting="height"]');
+  const lines = [2160, 1440, 1080, 720, 540].filter((n) => n < height);
+  group.replaceChildren(...[0, ...lines].map((n) => {
+    const option = document.createElement('button');
+    option.type = 'button';
+    option.setAttribute('role', 'radio');
+    option.dataset.value = String(n);
+    option.textContent = n ? n + 'p' : lines.length > 3 ? 'Full' : 'Full, ' + height + 'p';
+    return option;
+  }));
+  showChoices();
+}
+
 function showChoices() {
   for (const group of document.querySelectorAll('.choice[data-setting]')) {
     const current = String(settings[group.dataset.setting]);
-    for (const option of group.children) option.setAttribute('aria-checked', String(option.dataset.value === current));
+    let found = false;
+    for (const option of group.children) {
+      const is = option.dataset.value === current;
+      found = found || is;
+      option.setAttribute('aria-checked', String(is));
+    }
+    // A size chosen on a larger screen than this laptop has is all of this one.
+    if (!found && group.dataset.setting === 'height' && group.firstElementChild) group.firstElementChild.setAttribute('aria-checked', 'true');
   }
+  showMbps();
   $('newline-help').textContent = HELP[settings.newline === 'enter' ? 'enter' : 'soft']();
   showHelp();
-  $('picture-help').textContent = 'While the screen holds still, the picture sharpens until it matches the laptop. While it moves, it uses what the connection carries, up to the data limit. Lower these if it stutters on a slow network.'
-    + (settings.fps > 120 ? ' At 240 the laptop sends every picture its screen draws, as many as 240 a second, and this phone shows the newest one each time its own screen redraws. That takes more data: give it 40.' : '');
+  $('picture-help').textContent = 'Connecta finds out what the connection carries and stays within it, and never goes over the most data you set here. While the screen holds still, the picture sharpens until it matches the laptop. On a slow connection a smaller size or fewer pictures a second leaves more data for each picture, so it looks cleaner while it moves.'
+    + (settings.fps > 120 ? ' At 240 the laptop sends every picture its screen draws, as many as 240 a second, and this phone shows the newest one each time its own screen redraws. That takes more data: give it 40 Mbit/s or more.' : '');
 }
 
 for (const group of document.querySelectorAll('.choice[data-setting]')) {
@@ -2095,7 +2211,15 @@ function onGame(message) {
   const plays = message.mode === 'pad' || message.mode === 'keys';
   if (!game.active && plays) {
     const recent = performance.now() - game.touched < PLAYER_MS;
-    if (game.wanted) {
+    if (desk.computer && !pad.hasPads && !game.wanted) {
+      // A computer's keys and mouse reach the game as they are. The drawn
+      // controller is a phone's: it stays behind its button.
+      if (fresh && !game.asked.has(message.id)) {
+        game.asked.add(message.id);
+        chip('player', name + ' is in front on the laptop. Your keys and mouse reach it as they are. If it turns with the mouse, give it yours.',
+          [['Game mouse', () => desk.setLock(true)]], 12000);
+      }
+    } else if (game.wanted) {
       startPlaying(game.fromPad);
     } else if (!message.sure) {
       if (!game.asked.has(message.id)) {
@@ -2185,6 +2309,8 @@ function endGame() {
  */
 function gameReset() {
   game.aware = false;
+  // Keys and buttons a computer held went with the session: the laptop let them go.
+  desk.letGo();
   game.state = null;
   game.front = null;
   game.cursor = false;
@@ -2262,7 +2388,8 @@ function tellAboutGame(m) {
   if (m.barred && m.mode !== 'pad' && !game.adminSaid.has(m.id || name)) {
     game.adminSaid.add(m.id || name);
     const could = m.mode === 'keys' && m.pad !== 'none' && m.driver !== false;
-    chip('admin', name + ' runs as administrator, so keys and clicks from the phone do not reach it.' + (could ? ' Controller mode does.' : ''),
+    chip('admin', name + ' runs as administrator, so keys and clicks from the phone do not reach it.' + (could ? ' Controller mode does.' : '') +
+      ' "Let phones work windows that run as administrator" in Connecta\'s menu on the laptop lets them through.',
       could ? [['Controller', () => setGameMode('pad')]] : [], 15000);
   }
   if (m.anticheat) {
@@ -2375,7 +2502,7 @@ function showGame() {
   pad.setOn(on && !!session && !pointing);
   padPointer.setOn(pointing && !!session, pad.state);
   pointer.redraw();
-  if (session && game.typing !== null && game.typing !== (settings.autokey === 'on' && !on)) sendTyping();
+  if (session && game.typing !== null && game.typing !== (settings.autokey === 'on' && !on && !desk.computer)) sendTyping();
   stayOnSide();
   guardBack(on);
   guardGestures();
@@ -3526,7 +3653,7 @@ if (visible) {
 
 // For looking at the page's state from the developer console and from tests.
 window.connecta = {
-  view, pointer, keys, settings, share, gauge, away, awayWaits: AWAY_WAITS, pad, controller, padPointer, player,
+  view, pointer, keys, settings, share, gauge, away, awayWaits: AWAY_WAITS, pad, controller, padPointer, player, desk,
   get session() { return session; }, get link() { return link; },
   get game() { return game; }, get padPrefs() { return padPrefs; },
 };

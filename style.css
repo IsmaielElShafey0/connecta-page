@@ -309,6 +309,7 @@ svg .fill { fill: currentColor; stroke: none; }
 .key svg { width: 20px; height: 20px; }
 
 /* A modifier that is on: outlined for the next key, filled while it stays. */
+.key.mod svg { width: 17px; height: 17px; }
 .key.mod[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px var(--blue); color: var(--blue); }
 .key.mod[data-lock] { background: #fff; color: #000; box-shadow: none; }
 body[data-typing] #keyboard-key { background: #fff; color: #000; }
@@ -549,6 +550,16 @@ body[data-game] .selfie { display: none; }
 .game-tool[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px #fff; }
 /* The pointer taken for the game's menus: its button lit, so it is plain why the game rests. */
 .pointer-tool[aria-pressed="true"] { background: #fff; color: #000; }
+
+/* From a computer (desk.js). The tools sit at the top in the middle, clear of
+   the corner where the laptop's windows have their close button; a keyboard
+   drawn on glass and a trackpad made of it have no use beside real ones. */
+.desk-tool[aria-pressed="true"] { background: #fff; color: #000; }
+body[data-desk] .viewport button { cursor: pointer; }
+body[data-desk="computer"] .float .tool:is([data-do="keyboard"], [data-do="mode"]) { display: none; }
+@media (orientation: landscape) {
+  body[data-desk] .float { left: 50%; right: auto; transform: translateX(-50%); }
+}
 @media (orientation: landscape) {
   .float { z-index: 3; }
   .float:not(.open) { padding: 2px; border-radius: 12px; }
@@ -680,6 +691,7 @@ body[data-game] .selfie { display: none; }
 .sens { display: flex; align-items: center; gap: 6px; padding: 3px; border: 1px solid var(--line); border-radius: 11px; background: var(--base); }
 .sens .key { flex: none; width: 44px; height: 38px; font-size: 19px; }
 .sens input[type="range"] { flex: 1; min-width: 0; height: 38px; margin: 0; accent-color: var(--blue); }
+.sens output { flex: none; width: 5.6rem; text-align: center; font-size: 14px; font-weight: 560; white-space: nowrap; }
 .sens input[type="text"] {
   flex: none;
   width: 4.4rem;

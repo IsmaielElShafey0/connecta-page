@@ -6,7 +6,9 @@
 // paragraph: each change is sent as the difference (see diff.js).
 //
 // Ctrl, Alt, Shift and Win stick. Tap one and it applies to the next key or
-// click. Tap it twice and it stays on until tapped again.
+// click. Tap Ctrl, Alt or Shift twice and it stays on until tapped again.
+// Win twice is the Windows key pressed by itself, as on a keyboard, where
+// pressing and letting go of it opens Start.
 
 import { diff, boundary } from './diff.js';
 
@@ -35,6 +37,7 @@ export class Keys {
     this.mods = new Map();    // name -> 'once' | 'lock'
     this.onmods = null;
     this.toldFresh = false;
+    this.toldWin = false;
     this.toldEnter = false;
     this.passedAt = 0;
 
@@ -58,11 +61,22 @@ export class Keys {
 
   // ------------------------------------------------------------- modifiers
 
-  /** Tap: on for the next key. Tap again: stays on. Third tap: off. */
+  /**
+   * Tap: on for the next key. Tap again: stays on. Third tap: off. The
+   * Windows key at its second tap is pressed by itself instead.
+   */
   toggle(name) {
     const state = this.mods.get(name);
-    if (!state) this.mods.set(name, 'once');
-    else if (state === 'once') this.mods.set(name, 'lock');
+    if (!state) {
+      this.mods.set(name, 'once');
+      if (name === 'win' && !this.toldWin) {
+        this.toldWin = true;
+        this.note('Win is on for the next key. Tap it again for Start.', 3200);
+      }
+    } else if (name === 'win') {
+      this.mods.delete(name);
+      this.press('win', true);
+    } else if (state === 'once') this.mods.set(name, 'lock');
     else this.mods.delete(name);
     if (this.onmods) this.onmods();
   }
