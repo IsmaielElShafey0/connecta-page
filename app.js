@@ -39,6 +39,8 @@ const settings = {
   fps: Number(store.get('fps', '60')),
   // Who draws the picture in the Android app: the app itself, or its browser (player.js).
   drawn: store.get('drawn', 'app'),
+  // Whether the app sharpens a picture smaller than the screen as it stretches it (Sharp.java, from 0.11.1).
+  sharp: store.get('sharp', 'off'),
   mbps: Number(store.get('mbps', '15')),
   newline: store.get('newline', 'soft'),
   mode: store.get('mode', 'pad'),
@@ -1685,6 +1687,13 @@ const shell = window.ConnectaShell || null;
 // quicker one that this page feeds and answers for.
 const player = new Player({ screen: $('screen'), shell, inApp: !!appVersion, gauge, wants: () => settings.drawn });
 $('drawn-setting').hidden = !player.shell;
+// An app from 0.11.1 on sharpens a small picture if asked to, where it draws the picture itself.
+const canSharpen = !!(player.shell && shell.pictureSharp);
+function tellSharp() {
+  $('sharp-setting').hidden = !canSharpen || settings.drawn !== 'app';
+  if (canSharpen) try { shell.pictureSharp(settings.sharp === 'on' ? 1 : 0); } catch (_) {}
+}
+tellSharp();
 gauge.dress = (video) => player.dress(video);
 view.onchange = () => player.place(view);
 let playerAsked = 0;
@@ -1950,7 +1959,7 @@ for (const group of document.querySelectorAll('.choice[data-setting]')) {
     const option = e.target.closest('button[data-value]');
     if (!option) return;
     const name = group.dataset.setting;
-    const words = ['newline', 'sound', 'camera', 'mic', 'screen', 'autokey', 'clip', 'codec', 'drawn'].includes(name);
+    const words = ['newline', 'sound', 'camera', 'mic', 'screen', 'autokey', 'clip', 'codec', 'drawn', 'sharp'].includes(name);
     settings[name] = words ? option.dataset.value : Number(option.dataset.value);
     if (name !== 'screen') store.set(name, String(settings[name]));
     if (name === 'newline') keys.soft = settings.newline !== 'enter';
@@ -1969,10 +1978,12 @@ for (const group of document.querySelectorAll('.choice[data-setting]')) {
         $('menu').hidden = true;
         again('', 'Connecting again for the new picture format.');
       }
-    } else if (name === 'drawn') {
+    } else if (name === 'sharp') tellSharp();
+    else if (name === 'drawn') {
       // Who draws the picture is settled as a connection is made: make it
       // again. Asked for anew, the app's player gets another try.
       player.gaveUp = '';
+      tellSharp();
       if (session && session.state === 'connected' && (player.mode === 'app') !== (settings.drawn === 'app')) {
         $('menu').hidden = true;
         again('', 'Connecting again to draw the picture the other way.');

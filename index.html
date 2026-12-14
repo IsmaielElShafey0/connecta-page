@@ -377,6 +377,14 @@
       </div>
       <p class="help">The app draws the picture with the phone's own video chip, in step with the screen, as many times a second as the screen redraws. If the picture stays black or looks wrong, choose the browser, which draws it as before 0.10.</p>
     </div>
+    <div id="sharp-setting" hidden>
+      <p class="label" id="sharp-label">A picture smaller than this screen</p>
+      <div class="choice" role="radiogroup" aria-labelledby="sharp-label" data-setting="sharp">
+        <button type="button" role="radio" data-value="off">As it comes</button>
+        <button type="button" role="radio" data-value="on">Sharpened</button>
+      </div>
+      <p class="help">On a slow connection the picture comes smaller than this screen and is stretched to fit, which softens letters and edges. Sharpened, the phone's graphics chip brings them back as it stretches. That is a little work for every frame: if it turns out too much for this phone, the app goes back to the plain picture by itself. A picture that fills the screen is left as it is.</p>
+    </div>
     <p class="help" id="picture-help"></p>
     <div id="screens" hidden>
       <p class="label" id="monitor-label">Which screen</p>
