@@ -40,6 +40,8 @@ export class Player {
     this.probing = null;     // for the test rig: { gaps, stamps }
     this.onneed = null;      // (behind): a whole picture is needed
     this.onease = null;      // (ms, waiting, burst): frames wait that long for the app's decoder; 0, none any longer
+    this.onhas = null;       // (first, last): the stamps of the frames this player has, for a laptop that keeps frames for long
+    this.onkept = null;      // (why): this player's decoder makes nothing of a frame built on an older one
     this.onfail = null;      // (kind, why): back to the browser's own player
     this.onpicture = null;   // a first picture, or one of a new size
     this.onport = null;      // the app's player turned up
@@ -84,6 +86,7 @@ export class Player {
     worker.postMessage({ t: 'clock', origin: performance.timeOrigin });
     worker.onmessage = (e) => this.heard(e.data || {});
     if (this.probing) worker.postMessage({ t: 'probe' });
+    if (this.evenly === false) worker.postMessage({ t: 'even', on: false });
     this.worker = worker;
     return worker;
   }
@@ -94,6 +97,7 @@ export class Player {
     this.count = null;
     this.media = null;
     this.bits = 0;
+    this.keeping = false;
     this.mind = null;
     this.took = 0;
     if (this.idle && this.worker) this.worker.postMessage({ t: 'stand', on: true });
@@ -131,6 +135,8 @@ export class Player {
     }
     this.worker.postMessage(word, moved);
     this.mode = mode;
+    // A change of mode has the worker begin afresh: the laptop says only once that it keeps frames.
+    if (this.keeping) this.worker.postMessage({ t: 'kept', on: true });
   }
 
   /**
@@ -193,6 +199,18 @@ export class Player {
 
   hold(ms) {
     if (this.worker) this.worker.postMessage({ t: 'hold', ms });
+  }
+
+  /** Whether frames that come a little unevenly are kept back to go on evenly (tap.js, `EVEN_FROM_MS`), or go on as they come. */
+  even(on) {
+    this.evenly = on;
+    if (this.worker) this.worker.postMessage({ t: 'even', on });
+  }
+
+  /** The laptop keeps frames for long and builds a frame on one when a packet is lost (tap.js, `keeps`), or no longer. */
+  kept(on) {
+    this.keeping = !!on;
+    if (this.worker) this.worker.postMessage({ t: 'kept', on: !!on });
   }
 
   /** The laptop numbers the frames in the lowest `bits` of their stamps (tap.js). */
@@ -267,6 +285,10 @@ export class Player {
       if (this.own && this.onneed) this.onneed(!!m.behind);
     } else if (m.t === 'ease') {
       if (this.own && this.onease) this.onease(m.ms, m.waiting, !!m.burst);
+    } else if (m.t === 'has') {
+      if (this.own && this.onhas) this.onhas(m.a >>> 0, m.b >>> 0);
+    } else if (m.t === 'kept') {
+      if (this.onkept) this.onkept(String(m.why || ''));
     } else if (m.t === 'say') {
       if (this.onsay) this.onsay(String(m.what));
     } else if (m.t === 'fail') {

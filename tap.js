@@ -81,6 +81,20 @@ let handed = null;            // the last frame handed to the player: when, and 
 // (Picture.java). It rises at once and falls slowly, a millisecond at a
 // time, so that the picture is not seen to speed up.
 //
+// That was 24 ms up to 0.11.1, from when the app's player kept four decoded
+// frames for the glass, some 20 ms of evening out. From 0.10.3 it keeps two,
+// one redraw's worth, and one where its decoder ran short of frames to hand
+// out, which is none at all. So on a line where 95 in 100 frames came
+// within 9 to 23 ms of their time nobody evened anything out. The user's
+// phone from outside on 2026-12-14 was on such a line for twenty minutes:
+// "95 in 100 frames arrive within 17 ms of their time and each is kept 0 ms",
+// 142 frames a second reaching it, 82 of them on a glass redrawn 120 times,
+// and the picture standing 20 ms and more one to two times a second, all
+// session ("a lot of stuttering"). From 0.11.2 it is what one redraw of a
+// fast panel covers. Whoever would sooner have the picture those few
+// milliseconds earlier and take it as it comes says so in the settings
+// (`even`, off), and has the 24 ms back.
+//
 // On the made-up repeater's line (tools/test_rate.mjs repeater 30, a game
 // at 120 a second) the picture stood 271 times in half a minute, 13 s in
 // all, with nothing kept, and reached the decoder 69 ms after the screen
@@ -88,7 +102,9 @@ let handed = null;            // the last frame handed to the player: when, and 
 // 100, 36 times and 2.6 s, at 113 ms. EVEN_MOST_MS is between the two: a
 // game wants the picture soon as well as even.
 const EVEN_OVER_MS = 4000;
-const EVEN_FROM_MS = 24;
+const EVEN_FROM_MS = 8;
+const EVEN_QUICK_FROM_MS = 24;
+let evenFrom = EVEN_FROM_MS;  // how late 95 in 100 come before any is kept (`even`)
 const EVEN_MOST_MS = 80;
 const EVEN_EVERY_MS = 200;
 const EVEN_FALLS_MS = 1;
@@ -123,6 +139,52 @@ let chain = null;
  */
 let lastOn = null;
 
+/**
+ * Going on from an older frame (src/rtc/kept.rs, from 0.11.3).
+ *
+ * A frame is built on the one before it, so one that came with a packet
+ * missing holds up every frame behind it until the packet has been sent
+ * again. A laptop whose encoder can keep a frame for long does better: told
+ * which frames this player has (`has`, a few times a second), it answers a
+ * request for a packet with a frame built on an older frame that is among
+ * them, and on nothing else. Such a frame begins with a note that says how
+ * far back that older frame was (`built`). If this player has it, the frame
+ * is as good as a whole picture: the player goes on from it and lets go
+ * what it was waiting for, which the laptop does not send again.
+ *
+ * `keeps`: the laptop does this. `since`: the stamp of the whole picture
+ * this player's unbroken run of frames began with.
+ */
+let keeps = false;
+let since = null;
+let hadAt = 0;
+/** When this player last went on from such a frame, and how often its decoder stopped right after one. */
+let fromAt = 0;
+let fromBad = 0;
+const HAS_EVERY_MS = 50;
+const RUN_MOST = 3 * 3600 * 90000;
+const FROM_SUSPECT_MS = 1500;
+const NOTE = Uint8Array.from('Connecta-kept-01', (c) => c.charCodeAt(0));
+
+/** The note in front of a frame built on an older one: how many ticks back that one was, and where the note ends. */
+function built(data) {
+  const bytes = new Uint8Array(data, 0, Math.min(data.byteLength, 48));
+  outer: for (let i = 5; i < 12 && i + 22 <= bytes.length; i++) {
+    for (let k = 0; k < 16; k++) if (bytes[i + k] !== NOTE[k]) continue outer;
+    let back = 0;
+    for (let k = 16; k < 21; k++) back = back * 128 + (bytes[i + k] & 0x7f);
+    // Taken off only if a unit of the frame begins right behind it.
+    const end = i + 22;
+    const next = bytes.subarray(end, end + 4);
+    const begins = next[0] === 0 && next[1] === 0 && (next[2] === 1 || (next[2] === 0 && next[3] === 1));
+    return { back: back >>> 0, end: begins ? end : 0 };
+  }
+  return null;
+}
+
+/** Whether the frame with this stamp is one of this player's unbroken run. */
+const has = (stamp) => since !== null && lastOn !== null && ((stamp - since) | 0) >= 0 && ((lastOn - stamp) | 0) >= 0;
+
 const clock = { last: null, ticks: 0 };
 /** Gone to a player and not heard of since: { us, at, stamp }. */
 let sent = [];
@@ -136,7 +198,7 @@ let slots = [];
 const count = {
   arrived: 0, bytes: 0, fed: 0, decoded: 0, wholes: 0, shown: 0, skipped: 0, left: 0, lapses: 0,
   width: 0, height: 0, took: 0, glass: 0, queue: 0, most: 0, name: '', hz: 0, hold: 0, stalls: 0, stalled: 0, timed: 0, missed: 0, stale: 0, stood: 0, greys: 0, held: 0, vain: 0,
-  kept: 0, late: 0, rough: 0, roughMs: 0, dec: 0, out: 0,
+  kept: 0, late: 0, rough: 0, roughMs: 0, dec: 0, out: 0, from: 0, lone: 0,
 };
 let lastAt = null;
 let gaps = [];
@@ -168,6 +230,7 @@ function came(about, now) {
 function fresh() {
   waiting = true;
   chain = null;
+  since = null;
   lastOn = null;
   clock.last = null;
   clock.ticks = 0;
@@ -215,6 +278,19 @@ function lapse(why, now) {
   count.lapses++;
   waiting = true;
   chain = null;
+  since = null;
+  // The decoder stopped right after a frame built on an older one, and not
+  // for the first time: this decoder makes nothing of them. The laptop is
+  // told, and sends none from here on. (One that fell behind did not stop:
+  // such a frame comes at a bad moment of the line, and so do frames in
+  // bunches.)
+  if (why !== 'missing' && why !== 'behind' && keeps && fromAt && now - fromAt < FROM_SUSPECT_MS) {
+    fromAt = 0;
+    if (++fromBad >= 2) {
+      keeps = false;
+      postMessage({ t: 'kept', why: 'its decoder stopped after such a frame twice' });
+    }
+  }
   sent = [];
   line = [];
   // A whole picture is asked for: what was kept for the frames before it is not waited for.
@@ -724,7 +800,7 @@ function even(now) {
     const sorted = lates.map((l) => l[1]).sort((a, b) => a - b);
     usual = sorted[Math.floor(sorted.length * 0.95)];
   }
-  const aim = usual < EVEN_FROM_MS ? 0 : Math.min(usual, EVEN_MOST_MS);
+  const aim = usual < evenFrom ? 0 : Math.min(usual, EVEN_MOST_MS);
   own = aim > own ? own + (aim - own) / 2 : Math.max(aim, own - EVEN_FALLS_MS);
   if (own < 0.5) own = 0;
   count.kept = Math.round(Math.max(hold, own));
@@ -785,23 +861,44 @@ function place(item, now) {
       flush(true);
       count.left += kept.length;
       kept = [];
+      since = item.stamp;
     } else if (chain !== null && item.n !== ((chain + 1) & mask)) {
-      if (queue.length) {
-        kept.push(item);
-        if (kept.length > 400) {
-          flush(true);
-          gone(now);
+      if (item.from !== null && has(item.from)) {
+        // Built on an older frame this player has (`keeps`): as good as
+        // a whole picture. What was waited for is not coming.
+        flush(true);
+        count.left += kept.length;
+        kept = [];
+        count.from++;
+        fromAt = now;
+      } else {
+        if (item.from === null && queue.length) {
+          kept.push(item);
+          if (kept.length > 400) {
+            flush(true);
+            gone(now);
+          }
+          return;
         }
-        return;
+        // Built on a frame this player has not: nothing to be done with it.
+        if (item.from !== null) count.lone++;
+        count.left++;
+        count.missed++;
+        return lapse('missing', now);
       }
-      count.left++;
-      count.missed++;
-      return lapse('missing', now);
     }
     chain = item.n;
   }
   go(item);
   if (queue.length || kept.length) release(now);
+  // The laptop is told which frames this player has (`keeps`). Stamps
+  // come round again after thirteen hours: a run longer than three is
+  // said to have begun three hours ago.
+  if (since !== null && lastOn !== null && ((lastOn - since) | 0) > RUN_MOST) since = (lastOn - RUN_MOST) | 0;
+  if (keeps && since !== null && now - hadAt >= HAS_EVERY_MS) {
+    hadAt = now;
+    postMessage({ t: 'has', a: since, b: lastOn });
+  }
 }
 
 function take(frame, back) {
@@ -865,8 +962,12 @@ function take(frame, back) {
     waiting = false;
   }
   const arrived = came(about, now);
+  // Built on an older frame (`keeps`): which, by the note in front of it, which the decoder is spared.
+  const note = !key && keeps && counted ? built(data) : null;
   const item = {
-    data, key, stamp, at: arrived, us: Math.max(0, Math.round((clock.ticks * 100) / 9)),
+    data: note && note.end ? data.slice(note.end) : data,
+    from: note ? (stamp - note.back) >>> 0 : null,
+    key, stamp, at: arrived, us: Math.max(0, Math.round((clock.ticks * 100) / 9)),
     width: about.width | 0, height: about.height | 0,
     hevc: h265,
     n: counted ? stamp & ((1 << counted) - 1) : 0,
@@ -925,6 +1026,9 @@ onmessage = (event) => {
     behinds = [];
     misses = [];
     counted = 0;
+    keeps = false;
+    fromAt = 0;
+    fromBad = 0;
     if (m.port) {
       app = m.port;
       app.onmessage = (word) => heard(word.data);
@@ -953,6 +1057,10 @@ onmessage = (event) => {
       if (timer) clearTimeout(timer);
       pump();
     }
+  } else if (m.t === 'even') {
+    evenFrom = m.on === false ? EVEN_QUICK_FROM_MS : EVEN_FROM_MS;
+  } else if (m.t === 'kept') {
+    keeps = !!m.on;
   } else if (m.t === 'stand') {
     standing = !!m.on;
   } else if (m.t === 'counted') {

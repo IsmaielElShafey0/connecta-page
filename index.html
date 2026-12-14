@@ -385,6 +385,20 @@
       </div>
       <p class="help">On a slow connection the picture comes smaller than this screen and is stretched to fit, which softens letters and edges. Sharpened, the phone's graphics chip brings them back as it stretches. That is a little work for every frame: if it turns out too much for this phone, the app goes back to the plain picture by itself. A picture that fills the screen is left as it is.</p>
     </div>
+    <p class="label" id="even-label">Movement</p>
+    <div class="choice" role="radiogroup" aria-labelledby="even-label" data-setting="even">
+      <button type="button" role="radio" data-value="on">Even</button>
+      <button type="button" role="radio" data-value="off">Soonest</button>
+    </div>
+    <p class="help">Frames do not arrive as evenly as the laptop drew them. Even, each is kept a few milliseconds, as long as most of them come late, and shown in step, so movement is smooth. Soonest, each is shown the moment it is there: a little earlier, and movement stutters on any connection that is not a very steady one.</p>
+    <div id="kept-setting">
+      <p class="label" id="kept-label">A lost frame</p>
+      <div class="choice" role="radiogroup" aria-labelledby="kept-label" data-setting="kept">
+        <button type="button" role="radio" data-value="on">Go on without it</button>
+        <button type="button" role="radio" data-value="off">Wait for it</button>
+      </div>
+      <p class="help">Each frame is built on the one before, so when part of one is lost on the way, the picture stands until that part has been sent again. Go on without it: the laptop builds its next frame on an older one this phone has, and the picture goes on from there, a few frames further on. Wait for it: as before 0.11.3. If the picture ever smears after a stutter, choose Wait for it.</p>
+    </div>
     <p class="help" id="picture-help"></p>
     <div id="screens" hidden>
       <p class="label" id="monitor-label">Which screen</p>

@@ -41,6 +41,10 @@ const settings = {
   drawn: store.get('drawn', 'app'),
   // Whether the app sharpens a picture smaller than the screen as it stretches it (Sharp.java, from 0.11.1).
   sharp: store.get('sharp', 'off'),
+  // Whether frames that come a little unevenly are kept a few milliseconds to go on evenly (tap.js, from 0.11.2).
+  even: store.get('even', 'on'),
+  // Whether the picture goes on from an older frame when part of a frame is lost (tap.js `keeps`, from 0.11.3), or waits for the part.
+  kept: store.get('kept', 'on'),
   mbps: Number(store.get('mbps', '15')),
   newline: store.get('newline', 'soft'),
   mode: store.get('mode', 'pad'),
@@ -942,6 +946,8 @@ function onLine(line) {
         onPlaying(message);
       } else if (message.t === 'counted') {
         player.counted(message.bits);
+      } else if (message.t === 'kept') {
+        player.kept(!!message.on);
       } else if (message.t === 'aim') {
         info.aim = message.kbps;
         info.twice = !!message.twice;
@@ -1191,6 +1197,8 @@ function ownSince(count) {
     idle: player.idle || undefined,
     // Grey pictures from the laptop that came before the frames they were sent behind, and how often those never came.
     held: Math.max(0, (count.held || 0) - (before.held || 0)), vain: Math.max(0, (count.vain || 0) - (before.vain || 0)),
+    // Frames built on an older one that the player went on from, and those it could not use.
+    from: Math.max(0, (count.from || 0) - (before.from || 0)), lone: Math.max(0, (count.lone || 0) - (before.lone || 0)),
   };
 }
 
@@ -1694,11 +1702,17 @@ function tellSharp() {
   if (canSharpen) try { shell.pictureSharp(settings.sharp === 'on' ? 1 : 0); } catch (_) {}
 }
 tellSharp();
+player.even(settings.even !== 'off');
 gauge.dress = (video) => player.dress(video);
 view.onchange = () => player.place(view);
 let playerAsked = 0;
+// This phone's decoder made nothing of a frame built on an older one: none are asked for until the page is loaded again.
+let keptFailed = false;
 function sayPlayer() {
-  if (player.mode !== 'browser') send(JSON.stringify({ t: 'player', own: player.own, kind: player.mode }));
+  // Only a player of the page's own goes on from an older frame; the browser's waits for what is missing.
+  $('kept-setting').hidden = !player.own;
+  // "kept": this player goes on from a frame built on an older one it has (tap.js `keeps`). A laptop older than 0.11.3 passes it over.
+  if (player.mode !== 'browser') send(JSON.stringify({ t: 'player', own: player.own, kind: player.mode, kept: player.own && settings.kept !== 'off' && !keptFailed }));
   // A laptop from before 0.10 knows nothing of such a player. It goes on
   // heeding the browser's own, which asks for a whole picture five times a
   // second with nothing to show for them, and it numbers no frames
@@ -1717,6 +1731,14 @@ player.onneed = (behind) => send(behind ? '{"t":"key","behind":true}' : '{"t":"k
 // many pictures meanwhile (`Easing` in `src/rtc/session.rs`). A laptop
 // older than 0.10.4 passes it over.
 player.onease = (ms, waiting, burst) => send(ms > 0 ? `{"t":"ease","ms":${ms | 0},"q":${waiting | 0}${burst ? ',"burst":true' : ''}}` : '{"t":"ease"}');
+// Which frames the player has, for a laptop that builds a frame on an older
+// one when part of a frame is lost (`src/rtc/kept.rs`); and that this
+// phone's decoder makes nothing of such frames.
+player.onhas = (first, last) => send(`{"t":"has","a":${first},"b":${last}}`);
+player.onkept = (why) => {
+  keptFailed = true;
+  send(JSON.stringify({ t: 'kept', on: false, why }));
+};
 player.onpicture = () => pictureIsBack();
 // The app's player gave up: when, of late (ms on this page's clock), and
 // since when it is left alone, and with what words.
@@ -1959,7 +1981,7 @@ for (const group of document.querySelectorAll('.choice[data-setting]')) {
     const option = e.target.closest('button[data-value]');
     if (!option) return;
     const name = group.dataset.setting;
-    const words = ['newline', 'sound', 'camera', 'mic', 'screen', 'autokey', 'clip', 'codec', 'drawn', 'sharp'].includes(name);
+    const words = ['newline', 'sound', 'camera', 'mic', 'screen', 'autokey', 'clip', 'codec', 'drawn', 'sharp', 'even', 'kept'].includes(name);
     settings[name] = words ? option.dataset.value : Number(option.dataset.value);
     if (name !== 'screen') store.set(name, String(settings[name]));
     if (name === 'newline') keys.soft = settings.newline !== 'enter';
@@ -1979,6 +2001,11 @@ for (const group of document.querySelectorAll('.choice[data-setting]')) {
         again('', 'Connecting again for the new picture format.');
       }
     } else if (name === 'sharp') tellSharp();
+    else if (name === 'even') player.even(settings.even !== 'off');
+    else if (name === 'kept') {
+      keptFailed = false;
+      sayPlayer();
+    }
     else if (name === 'drawn') {
       // Who draws the picture is settled as a connection is made: make it
       // again. Asked for anew, the app's player gets another try.
