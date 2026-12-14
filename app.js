@@ -1178,7 +1178,12 @@ function ownSince(count) {
   // second session had more arrive than the last before fewer were shown,
   // and the log read "-43978 went on the glass" (0.10.5).
   const again = !ownBefore || ['arrived', 'shown', 'skipped', 'lapses', 'left'].some((name) => (count[name] || 0) < (ownBefore[name] || 0));
-  const before = !again ? ownBefore : { arrived: 0, shown: 0, skipped: 0, lapses: 0, left: 0, stalls: 0, stalled: 0, timed: 0, missed: 0, stale: 0, stood: 0, took: 0 };
+  // Only what ran backwards counts from nothing: the player begins some of
+  // its counts again for a new session and goes on with the rest. (Mobile
+  // data, 0.11.3: a session's first quarter of a minute read "0 sent, 40
+  // gone on from by the phone", the 40 being the sessions before it.)
+  const went = Object.entries(ownBefore || {}).filter(([name, was]) => name !== 'took' && typeof was === 'number' && (count[name] || 0) >= was);
+  const before = !again ? ownBefore : { arrived: 0, shown: 0, skipped: 0, lapses: 0, left: 0, stalls: 0, stalled: 0, timed: 0, missed: 0, stale: 0, stood: 0, ...Object.fromEntries(went), took: 0 };
   ownBefore = { ...count, took: player.took || 0 };
   return {
     kind: player.mode, arrived: count.arrived - before.arrived, shown: count.shown - before.shown, skipped: count.skipped - before.skipped,
