@@ -43,6 +43,8 @@ const settings = {
   sharp: store.get('sharp', 'off'),
   // Whether frames that come a little unevenly are kept a few milliseconds to go on evenly (tap.js, from 0.11.2).
   even: store.get('even', 'on'),
+  // In a game: as many pictures a second as can be had, the picture smaller for it ('frames'), or its full size ('size'). From 0.11.6.
+  games: store.get('games', 'frames'),
   // Whether the picture goes on from an older frame when part of a frame is lost (tap.js `keeps`, from 0.11.3), or waits for the part.
   kept: store.get('kept', 'on'),
   mbps: Number(store.get('mbps', '15')),
@@ -983,7 +985,7 @@ function onLine(line) {
 }
 
 function sendPicture() {
-  send(JSON.stringify({ t: 'video', height: settings.height, fps: settings.fps, mbps: settings.mbps, monitor: settings.monitor }));
+  send(JSON.stringify({ t: 'video', height: settings.height, fps: settings.fps, mbps: settings.mbps, monitor: settings.monitor, games: settings.games === 'size' ? 'size' : 'frames' }));
 }
 
 // Whether the laptop should say when a tap lands in a place that takes text.
@@ -1986,7 +1988,7 @@ for (const group of document.querySelectorAll('.choice[data-setting]')) {
     const option = e.target.closest('button[data-value]');
     if (!option) return;
     const name = group.dataset.setting;
-    const words = ['newline', 'sound', 'camera', 'mic', 'screen', 'autokey', 'clip', 'codec', 'drawn', 'sharp', 'even', 'kept'].includes(name);
+    const words = ['newline', 'sound', 'camera', 'mic', 'screen', 'autokey', 'clip', 'codec', 'drawn', 'sharp', 'even', 'kept', 'games'].includes(name);
     settings[name] = words ? option.dataset.value : Number(option.dataset.value);
     if (name !== 'screen') store.set(name, String(settings[name]));
     if (name === 'newline') keys.soft = settings.newline !== 'enter';
